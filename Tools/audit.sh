@@ -19,9 +19,11 @@ fi
 swiftc="$TC/bin/swiftc"
 ld="/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld"
 
-print "=== 1. Auditing Masthain + CryptoCore + CryptoX509 + TLS13Core + TLS13 sources (zero Apple frameworks, zero curl, zero unsafe) ==="
+print "=== 1. Auditing Masthain + NetTypes + ASN1 + CryptoCore + CryptoX509 + TLSTypes + TLS13Core + TLS13 (zero Apple frameworks, zero curl, zero unsafe) ==="
 crypto_embedded=(
     "$ws/swift-cryptography/Sources/CTimingSafe"
+    "$ws/swift-cryptography/Sources/NetTypes"
+    "$ws/swift-cryptography/Sources/ASN1"
     "$ws/swift-cryptography/Sources/CryptoCore"
     "$ws/swift-cryptography/Sources/CryptoX509"
     "$ws/swift-cryptography/Sources/CryptoCoreTests"
@@ -33,13 +35,13 @@ if grep -rnE "$apple_imports" "$root/Sources" "${crypto_embedded[@]}" "$ws/swift
 fi
 print "Zero Apple framework imports: OK"
 
-if sed 's,//.*,,' "$root"/Sources/**/*.(swift|h|c)(N) "$ws"/swift-cryptography/Sources/{CTimingSafe,CryptoCore,CryptoX509,CryptoCoreTests}/**/*.(swift|h|c)(N) "$ws"/swift-tls13/Sources/**/*.(swift|h|c)(N) | grep -nE '/usr/bin/curl'; then
+if sed 's,//.*,,' "$root"/Sources/**/*.(swift|h|c)(N) "$ws"/swift-cryptography/Sources/{CTimingSafe,NetTypes,ASN1,CryptoCore,CryptoX509,CryptoCoreTests}/**/*.(swift|h|c)(N) "$ws"/swift-tls13/Sources/**/*.(swift|h|c)(N) | grep -nE '/usr/bin/curl'; then
     print "ERROR: Found forbidden /usr/bin/curl invocation in code!"
     exit 1
 fi
 print "Zero /usr/bin/curl invocations: OK"
 
-if sed 's,//.*,,' "$root"/Sources/**/*.swift "$ws"/swift-cryptography/Sources/{CryptoCore,CryptoX509,CryptoCoreTests}/**/*.swift "$ws"/swift-tls13/Sources/**/*.swift | grep -nE '(^|[^a-zA-Z])(unsafe|@safe|@unchecked)([^a-zA-Z]|$)|Unsafe[A-Z][a-zA-Z]*Pointer'; then
+if sed 's,//.*,,' "$root"/Sources/**/*.swift "$ws"/swift-cryptography/Sources/{NetTypes,ASN1,CryptoCore,CryptoX509,CryptoCoreTests}/**/*.swift "$ws"/swift-tls13/Sources/**/*.swift | grep -nE '(^|[^a-zA-Z])(unsafe|@safe|@unchecked)([^a-zA-Z]|$)|Unsafe[A-Z][a-zA-Z]*Pointer'; then
     print "ERROR: Found forbidden unsafe construct!"
     exit 1
 fi
