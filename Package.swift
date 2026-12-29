@@ -60,6 +60,8 @@ let package = Package(
             name: "MasthainCore",
             dependencies: [
                 .product(name: "CryptoCore", package: "swift-cryptography"),
+                .product(name: "CryptoX509", package: "swift-cryptography"),
+                .product(name: "TLS13Core", package: "swift-tls13"),
                 .product(name: "TLS13", package: "swift-tls13"),
                 .product(name: "Parallel", package: "swift-parallel"),
                 .product(name: "SIMDKit", package: "swift-simd"),

@@ -547,7 +547,7 @@ public enum RelativeTime {
         return v
     }
 
-    /// Converts a civil UTC date to days since 1970-01-01 (Howard Hinnant's branchless algorithm).
+    /// Converts a civil UTC date to days since 1970-01-01 (branchless Gregorian calendar algorithm).
     @inline(always)
     private static func daysFromCivil(year y0: Int, month m: Int, day d: Int) -> Int64 {
         let y = Int64(m <= 2 ? y0 &- 1 : y0)

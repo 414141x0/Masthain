@@ -80,6 +80,8 @@ packages=(
     "swift-cg:ByteCodecs"
     "swift-cg:ImageCodecs"
     "swift-cryptography:CryptoCore"
+    "swift-cryptography:CryptoX509"
+    "swift-tls13:TLS13Core"
     "swift-tls13:TLS13"
     "swift-media:MediaBits"
     "swift-media:Movies"
@@ -108,7 +110,7 @@ for entry in "${packages[@]}"; do
         continue
     fi
     extra=(-package-name "${pkg//-/_}")
-    if [[ "$m" == "CryptoCore" || "$m" == "TLS13" ]]; then
+    if [[ "$m" == "CryptoCore" || "$m" == "CryptoX509" || "$m" == "TLS13Core" || "$m" == "TLS13" ]]; then
         extra+=(-enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature NonisolatedNonsendingByDefault)
     fi
     if [[ "$m" == "FontPhrases" ]]; then
