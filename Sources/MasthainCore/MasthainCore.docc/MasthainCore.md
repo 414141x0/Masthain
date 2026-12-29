@@ -1,0 +1,64 @@
+# ``MasthainCore``
+
+A pure Embedded Swift Mastodon REST v1/v2 engine built with zero Apple frameworks and zero `unsafe` code.
+
+## Overview
+
+`MasthainCore` powers Masthain's networking, streaming JSON decoding, HTML-to-``RichText`` formatting, SIMD BlurHash progressive placeholders, content filtering, and fuzzy search using Swift 6.5's ownership, lifetime, span, and inline-storage primitives.
+
+Every hot path avoids heap copies and existential boxing:
+- Raw HTTPS responses flow directly over our pure Embedded Swift RFC 8446 ``TLS13`` + ``CryptoCore`` stack (hardware DIT via `<timingsafe.h>`, NEON ChaCha20-Poly1305, zero-table AES-GCM, constant-time X25519/P-256/P-384 ECDHE, full X.509 certificate chain verification, and `ByteCodecs` gzip decompression) with zero `/usr/bin/curl` and zero Apple networking frameworks.
+- ``MasthainJSON`` parses timelines, thread contexts, profiles, notifications, trends, OAuth 2.0 app/token payloads, and v2 search results over a borrowed `Span<UInt8>` using 16-byte NEON scans (``ByteCursor``).
+- ``HTMLToRichText`` streams `UTF8Span` directly into styled `Loom.RichText` with clickable hashtags, mentions, and links.
+- ``BlurHashSIMD`` decodes progressive image placeholders using 8-wide `SIMD8<Float>` straight into `MutableRawSpan` → `FontGraphics.Bitmap` → GPU `Loom.Photo`, scaled across all CPU cores with `swift-parallel` (`decodeBatchParallel`), alongside concurrent multi-core media downloads (`MastodonClient.downloadMediaBatchParallel`).
+
+## Topics
+
+### Essentials
+- <doc:Architecture>
+- ``MastodonClient``
+- ``MastodonTransport``
+- ``LiveHTTPTransport``
+- ``SessionCredentials``
+
+### Domain Models
+- ``MastodonStatus``
+- ``MastodonAccount``
+- ``MastodonAttachment``
+- ``MastodonPoll``
+- ``MastodonCard``
+- ``StatusContext``
+- ``MastodonNotification``
+- ``TrendingTag``
+- ``SearchResults``
+- ``TimelineKind``
+- ``StatusVisibility``
+- ``RelativeTime``
+
+### Parsing & Formatting
+- ``MasthainJSON``
+- ``JSONReader``
+- ``JSONSlice``
+- ``HTMLToRichText``
+- ``HTTPCodec``
+- ``HTTPResponseView``
+- ``BlurHashSIMD``
+- ``OwnedBlurHashCache``
+
+### Filtering & Search
+- ``FuzzyMatcherSIMD``
+- ``StatusFilterEngine``
+- ``FilterRule``
+- ``FilterDecision``
+- ``CompiledFilterChain``
+- ``StatusPipeline``
+
+### Memory-Safe Embedded Primitives
+- ``SmallUTF8``
+- ``OwnedByteBuffer``
+- ``ByteCursor``
+- ``WireEncoder``
+- ``ScopedSocket``
+- ``OwnedSlot``
+- ``FetchOutcome``
+- ``MasthainError``
