@@ -62,7 +62,7 @@ base_flags=(
     -I "$ws/swift-simd/Sources/CMatrix"
     -I "$ws/swift-parallel/Sources/CParallel"
     -I "$ws/swift-cryptography/Sources/CTimingSafe/include"
-    -I "$ws/swift-tls13/Sources/CTLSNet/include"
+    -I "$ws/swift-tls/Sources/CTLSNet/include"
     -I "$ws/loom/Sources/CLoomSystem/include"
 )
 
@@ -83,9 +83,9 @@ packages=(
     "swift-cryptography:ASN1"
     "swift-cryptography:CryptoCore"
     "swift-cryptography:CryptoX509"
-    "swift-tls13:TLSTypes"
-    "swift-tls13:TLS13Core"
-    "swift-tls13:TLS13"
+    "swift-tls:TLSTypes"
+    "swift-tls:TLSCore"
+    "swift-tls:TLS"
     "swift-media:MediaBits"
     "swift-media:Movies"
     "swift-media:Film"
@@ -113,7 +113,7 @@ for entry in "${packages[@]}"; do
         continue
     fi
     extra=(-package-name "${pkg//-/_}")
-    if [[ "$m" == "NetTypes" || "$m" == "ASN1" || "$m" == "CryptoCore" || "$m" == "CryptoX509" || "$m" == "TLSTypes" || "$m" == "TLS13Core" || "$m" == "TLS13" ]]; then
+    if [[ "$m" == "NetTypes" || "$m" == "ASN1" || "$m" == "CryptoCore" || "$m" == "CryptoX509" || "$m" == "TLSTypes" || "$m" == "TLSCore" || "$m" == "TLS" ]]; then
         extra+=(-enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature NonisolatedNonsendingByDefault)
     fi
     if [[ "$m" == "FontPhrases" ]]; then

@@ -19,7 +19,7 @@ fi
 swiftc="$TC/bin/swiftc"
 ld="/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld"
 
-print "=== 1. Auditing Masthain + NetTypes + ASN1 + CryptoCore + CryptoX509 + TLSTypes + TLS13Core + TLS13 (zero Apple frameworks, zero curl, zero unsafe) ==="
+print "=== 1. Auditing Masthain + NetTypes + ASN1 + CryptoCore + CryptoX509 + TLSTypes + TLSCore + TLS (zero Apple frameworks, zero curl, zero unsafe) ==="
 crypto_embedded=(
     "$ws/swift-cryptography/Sources/CTimingSafe"
     "$ws/swift-cryptography/Sources/NetTypes"
@@ -29,19 +29,19 @@ crypto_embedded=(
     "$ws/swift-cryptography/Sources/CryptoCoreTests"
 )
 apple_imports='^\s*(public\s+|internal\s+|private\s+|fileprivate\s+|package\s+)?import\s+(Foundation|UIKit|AppKit|SwiftUI|CoreGraphics|QuartzCore|Metal|Accelerate|CoreText|CoreFoundation|AVFoundation|AVFAudio|Darwin|simd|Combine|Observation|CoreData|WebKit|Network|Dispatch|Security|CFNetwork|CryptoKit)\b'
-if grep -rnE "$apple_imports" "$root/Sources" "${crypto_embedded[@]}" "$ws/swift-tls13/Sources"; then
+if grep -rnE "$apple_imports" "$root/Sources" "${crypto_embedded[@]}" "$ws/swift-tls/Sources"; then
     print "ERROR: Found forbidden Apple framework import!"
     exit 1
 fi
 print "Zero Apple framework imports: OK"
 
-if sed 's,//.*,,' "$root"/Sources/**/*.(swift|h|c)(N) "$ws"/swift-cryptography/Sources/{CTimingSafe,NetTypes,ASN1,CryptoCore,CryptoX509,CryptoCoreTests}/**/*.(swift|h|c)(N) "$ws"/swift-tls13/Sources/**/*.(swift|h|c)(N) | grep -nE '/usr/bin/curl'; then
+if sed 's,//.*,,' "$root"/Sources/**/*.(swift|h|c)(N) "$ws"/swift-cryptography/Sources/{CTimingSafe,NetTypes,ASN1,CryptoCore,CryptoX509,CryptoCoreTests}/**/*.(swift|h|c)(N) "$ws"/swift-tls/Sources/**/*.(swift|h|c)(N) | grep -nE '/usr/bin/curl'; then
     print "ERROR: Found forbidden /usr/bin/curl invocation in code!"
     exit 1
 fi
 print "Zero /usr/bin/curl invocations: OK"
 
-if sed 's,//.*,,' "$root"/Sources/**/*.swift "$ws"/swift-cryptography/Sources/{NetTypes,ASN1,CryptoCore,CryptoX509,CryptoCoreTests}/**/*.swift "$ws"/swift-tls13/Sources/**/*.swift | grep -nE '(^|[^a-zA-Z])(unsafe|@safe|@unchecked)([^a-zA-Z]|$)|Unsafe[A-Z][a-zA-Z]*Pointer'; then
+if sed 's,//.*,,' "$root"/Sources/**/*.swift "$ws"/swift-cryptography/Sources/{NetTypes,ASN1,CryptoCore,CryptoX509,CryptoCoreTests}/**/*.swift "$ws"/swift-tls/Sources/**/*.swift | grep -nE '(^|[^a-zA-Z])(unsafe|@safe|@unchecked)([^a-zA-Z]|$)|Unsafe[A-Z][a-zA-Z]*Pointer'; then
     print "ERROR: Found forbidden unsafe construct!"
     exit 1
 fi
@@ -83,13 +83,13 @@ build_target() {
         -I "$ws/swift-simd/Sources/CMatrix"
         -I "$ws/swift-parallel/Sources/CParallel"
         -I "$ws/swift-cryptography/Sources/CTimingSafe/include"
-        -I "$ws/swift-tls13/Sources/CTLSNet/include"
+        -I "$ws/swift-tls/Sources/CTLSNet/include"
         -I "$ws/loom/Sources/CLoomSystem/include"
     )
 
     print "=== Building MasthainCore ($target_os Embedded Swift) ==="
     local newest_core=("$root"/Sources/MasthainCore/*.swift(om[1]))
-    if [[ ! -f "$out/MasthainCore.o" || "$newest_core" -nt "$out/MasthainCore.o" || "$out/TLS13.o" -nt "$out/MasthainCore.o" ]]; then
+    if [[ ! -f "$out/MasthainCore.o" || "$newest_core" -nt "$out/MasthainCore.o" || "$out/TLS.o" -nt "$out/MasthainCore.o" ]]; then
         "$swiftc" "${flags[@]}" -parse-as-library \
             -module-name MasthainCore \
             -emit-module -emit-module-path "$out/MasthainCore.swiftmodule" \
@@ -123,7 +123,7 @@ if [[ "$mode" == "macos" || "$mode" == "all" ]]; then
             -enable-experimental-feature Embedded -enable-experimental-feature Lifetimes -enable-experimental-feature SafeInteropWrappers \
             -strict-memory-safety -warnings-as-errors -Wwarning EmbeddedRestrictions -Xfrontend -sil-verify-none -default-isolation MainActor \
             -enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature NonisolatedNonsendingByDefault \
-            -I "$out" -I "$ws/swift-simd/Sources/CMatrix" -I "$ws/swift-parallel/Sources/CParallel" -I "$ws/swift-cryptography/Sources/CTimingSafe/include" -I "$ws/swift-tls13/Sources/CTLSNet/include" -I "$ws/loom/Sources/CLoomSystem/include" \
+            -I "$out" -I "$ws/swift-simd/Sources/CMatrix" -I "$ws/swift-parallel/Sources/CParallel" -I "$ws/swift-cryptography/Sources/CTimingSafe/include" -I "$ws/swift-tls/Sources/CTLSNet/include" -I "$ws/loom/Sources/CLoomSystem/include" \
             -parse-as-library -module-name MasthainEmbeddedMain \
             -emit-object -o "$out/MasthainEmbeddedMain.o" \
             "$root/Sources/MasthainEmbeddedMain/Main.swift"

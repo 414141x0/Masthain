@@ -2,7 +2,7 @@
 
 import Parallel
 import SIMDKit
-import TLS13
+import TLS
 
 // MARK: - FuzzyMatcherSIMD
 
@@ -247,7 +247,7 @@ public protocol MastodonTransport: Sendable {
     )
 }
 
-/// Live HTTPS transport backed purely by our Embedded Swift ``TLS13/HTTPSClient``
+/// Live HTTPS transport backed purely by our Embedded Swift ``TLS/HTTPSClient``
 /// (`CryptoCore` X25519/P-256/P-384 + ChaCha20-Poly1305/AES-GCM + X.509 + `ByteCodecs` gzip).
 /// Zero `/usr/bin/curl`, zero `URLSession`, zero Apple frameworks.
 public struct LiveHTTPTransport: MastodonTransport, Sendable {

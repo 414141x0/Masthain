@@ -38,7 +38,7 @@ let package = Package(
         .package(path: "../swift-media"),
         .package(path: "../swift-parallel"),
         .package(path: "../swift-cryptography"),
-        .package(path: "../swift-tls13"),
+        .package(path: "../swift-tls"),
     ] : [
         .package(url: "https://github.com/414141x0/loom.git", branch: "main"),
         .package(url: "https://github.com/414141x0/swift-simd.git", branch: "main"),
@@ -53,7 +53,7 @@ let package = Package(
         .package(url: "https://github.com/414141x0/swift-media.git", branch: "main"),
         .package(url: "https://github.com/414141x0/swift-parallel.git", branch: "main"),
         .package(url: "https://github.com/414141x0/swift-cryptography.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-tls13.git", branch: "main"),
+        .package(url: "https://github.com/414141x0/swift-tls.git", branch: "main"),
     ],
     targets: [
         .target(
@@ -61,8 +61,8 @@ let package = Package(
             dependencies: [
                 .product(name: "CryptoCore", package: "swift-cryptography"),
                 .product(name: "CryptoX509", package: "swift-cryptography"),
-                .product(name: "TLS13Core", package: "swift-tls13"),
-                .product(name: "TLS13", package: "swift-tls13"),
+                .product(name: "TLSCore", package: "swift-tls"),
+                .product(name: "TLS", package: "swift-tls"),
                 .product(name: "Parallel", package: "swift-parallel"),
                 .product(name: "SIMDKit", package: "swift-simd"),
                 .product(name: "FontGraphics", package: "swift-font"),

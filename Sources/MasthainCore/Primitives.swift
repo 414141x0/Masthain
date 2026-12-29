@@ -1,7 +1,7 @@
 // Primitives.swift — Typed throws, noncopyable generics, RAII POSIX sockets,
 // monomorphized ~Copyable pipelines, and variadic parameter pack helpers.
 
-public import TLS13
+public import TLS
 
 // MARK: - MasthainError
 
@@ -94,9 +94,9 @@ public enum FetchOutcome<Payload: ~Copyable>: ~Copyable {
     }
 }
 
-// MARK: - ScopedSocket (RAII Noncopyable POSIX Socket backed by TLS13.TCPConnection)
+// MARK: - ScopedSocket (RAII Noncopyable POSIX Socket backed by TLS.TCPConnection)
 
-/// A single-owner POSIX TCP socket backed by ``TLS13/TCPConnection``.
+/// A single-owner POSIX TCP socket backed by ``TLS/TCPConnection``.
 ///
 /// Calling ``close()`` closes the descriptor and suppresses `deinit` via `discard self`;
 /// dropping the socket without calling ``close()`` closes it automatically in `deinit`.
