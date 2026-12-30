@@ -1,13 +1,14 @@
-// StatusCardView.swift — Editorial Mastodon status card with progressive BlurHash -> real Photo/Video/GIFV
-// media galleries, rolling counters, interactive polls, hero link previews, and context menus.
+// A post, and what is in it.
 
+import LocaleKit
 import Loom
+import LoomMedia
+import LoomSystem
 import LoomViews
 import MasthainCore
 import VectorSymbols
 
-/// Circular author avatar that renders the real downloaded image (still or animated GIF/WebP) as soon as it arrives,
-/// falling back instantaneously to a crisp monogram circle.
+/// Somebody's picture, or their first letter for as long as it isn't there.
 struct AvatarView: View {
     let account: MastodonAccount
     let store: MasthainStore
@@ -15,10 +16,10 @@ struct AvatarView: View {
     var borderColor: Color? = nil
 
     var body: some View {
-        let asset = store.remoteAsset(for: account.avatarURL)
+        let asset = store.media.photo(account.avatarURL)?.photo
         ZStack {
             if let asset {
-                DecodedAssetImageView(asset: asset, label: account.effectiveName, scaledToFill: true)
+                MovingImage(asset, label: account.effectiveName, fills: true)
                     .frame(width: size, height: size)
                     .cornerRadius(size / 2)
             } else {
@@ -40,24 +41,23 @@ struct AvatarView: View {
     }
 }
 
-/// Editorial Mastodon status card supporting real avatars, rich media/video galleries, spoilers,
-/// interactive polls, hero OpenGraph link previews, rolling counters, and full action menus.
+/// A post, with everything that can be done with it.
 struct StatusCardView: View {
-    let status: MastodonStatus
-    let store: MasthainStore
-    var isDetailView: Bool = false
+    let status: MastodonStatus, store: MasthainStore, isDetailView: Bool
+
+    init(status: MastodonStatus, store: MasthainStore, isDetailView: Bool = false) { self.status = store.latest(status); self.store = store; self.isDetailView = isDetailView }
 
     @Environment({ $0.colorScheme }) private var colorScheme
     @Environment({ $0.isNarrow }) private var isNarrow
 
     var body: AnyView {
-        let decision = store.filterDecision(for: status)
-        if case .warn(let title) = decision, !store.isFilteredRevealed(status.id) {
+        let decision = store.filter.decide(status)
+        if case .warn(let title) = decision, !store.isOpen(.filtered, status) {
             return AnyView(HStack(spacing: 10) {
                 Image(.eyeOff).symbolStyle(.symbol(14)).foregroundStyle(Color(0x8E8E93))
                 Text("Filtered: \(title)").font(.caption).secondary()
                 Spacer()
-                Button("Show") { store.revealFiltered(status.id) }
+                Button("Show") { store.toggle(.filtered, status) }
                     .buttonStyle(.borderless)
             }
             .padding(12)
@@ -65,13 +65,13 @@ struct StatusCardView: View {
         } else if isNarrow && !isDetailView {
             return AnyView(cardContent
                 .swipeActions {
-                    Button("Reply", symbol: .chat) { store.beginReply(to: status) }
+                    Button("Reply", symbol: .chat) { store.reply(to: status) }
                         .titles(false)
                         .buttonStyle(.prominent)
-                    Button("Boost", symbol: .sync) { store.toggleReblog(status.id) }
+                    Button("Boost", symbol: .sync) { store.toggle(.reblog, status) }
                         .titles(false)
                     Button("Favourite", symbol: status.favourited ? .heartFilled : .heart) {
-                        store.toggleFavourite(status.id)
+                        store.toggle(.favourite, status)
                     }
                     .titles(false)
                 })
@@ -83,7 +83,7 @@ struct StatusCardView: View {
     private var cardContent: AnyView {
         let isDark = colorScheme == .dark
         let rich = HTMLToRichText.convert(status.contentHTML, isDark: isDark)
-        let cwOpen = !status.hasSpoiler || store.isCWExpanded(status.id)
+        let cwOpen = !status.hasSpoiler || store.isOpen(.text, status)
         let pad = isDetailView ? Float(18) : store.displayDensity.cardPadding
         let avatarSize: Float = isDetailView ? 46 : (store.displayDensity == .compact ? 34 : 40)
 
@@ -91,10 +91,8 @@ struct StatusCardView: View {
             boostOrReplyBanner(avatarSize: avatarSize)
 
             HStack(alignment: .top, spacing: 12) {
-                Button(status.account.effectiveName) { store.openAccount(status.account) }
+                Button(status.account.effectiveName, action: { store.openAccount(status.account) }) { AvatarView(account: status.account, store: store, size: avatarSize) }
                     .buttonStyle(.bare)
-                    .overlay { AvatarView(account: status.account, store: store, size: avatarSize) }
-                    .frame(width: avatarSize, height: avatarSize)
 
                 VStack(alignment: .leading, spacing: 6) {
                     authorHeaderRow
@@ -197,7 +195,7 @@ struct StatusCardView: View {
                 .fontWeight(600)
             Spacer()
             Button(cwOpen ? "Hide" : "Show Post") {
-                store.toggleCW(status.id)
+                store.toggle(.text, status)
             }
             .buttonStyle(.borderless)
         }
@@ -211,13 +209,13 @@ struct StatusCardView: View {
                 Text(rich)
                     .font(isDetailView ? TextLook(16) : .body)
                     .textSelection()
-                    .onOpenLink { store.handleLinkTap($0) }
+                    .onOpenLink { store.openLink($0) }
             }
             if !status.attachments.isEmpty {
                 SmartMediaGalleryView(status: status, store: store)
             }
             if let poll = status.poll {
-                PollCardView(statusID: status.id, poll: poll, store: store)
+                PollCardView(status: status, poll: poll, store: store)
             }
             if let card = status.card, status.attachments.isEmpty {
                 LinkPreviewCardView(card: card, store: store)
@@ -228,16 +226,16 @@ struct StatusCardView: View {
     private var detailMetadataSection: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                if !status.formattedFullTimestamp.isEmpty {
-                    Text(status.formattedFullTimestamp)
+                if let t = status.seconds {
+                    Text(Zone.current.moment(at: t), format: .medium.time(.short))
                         .font(.caption)
                         .secondary()
                 }
                 Text("· \(status.visibility.label)")
                     .font(.caption)
                     .secondary()
-                if !status.language.isEmpty && status.language.string != "und" {
-                    Text("· \(status.language.string)")
+                if !status.language.isEmpty {
+                    Text("· \(status.language)")
                         .font(.caption)
                         .secondary()
                 }
@@ -266,7 +264,7 @@ struct StatusCardView: View {
                 activeColor: Color(0x0A84FF),
                 helpText: "Reply"
             ) {
-                store.beginReply(to: status)
+                store.reply(to: status)
             }
 
             actionButton(
@@ -276,7 +274,7 @@ struct StatusCardView: View {
                 activeColor: Color(0x30D158),
                 helpText: status.reblogged ? "Undo Boost" : "Boost"
             ) {
-                store.toggleReblog(status.id)
+                store.toggle(.reblog, status)
             }
             .reaction(.bounce, on: status.reblogged)
 
@@ -287,11 +285,11 @@ struct StatusCardView: View {
                 activeColor: Color(0xFF9F0A),
                 helpText: status.favourited ? "Remove Favourite" : "Favourite"
             ) {
-                store.toggleFavourite(status.id)
+                store.toggle(.favourite, status)
             }
             .reaction(.bounce, on: status.favourited)
 
-            Button(action: { store.toggleBookmark(status.id) }) {
+            Button(status.bookmarked ? "Remove Bookmark" : "Bookmark", action: { store.toggle(.bookmark, status) }) {
                 Image(.bookmark)
                     .symbolStyle(.symbol(14).color(status.bookmarked ? store.accentColor : nil))
             }
@@ -325,31 +323,27 @@ struct StatusCardView: View {
             Button("View \(status.account.effectiveName)", symbol: .person) {
                 store.openAccount(status.account)
             }
-            Button("Quote Post", symbol: .compose) { store.quoteStatus(status) }
+            Button("Quote Post", symbol: .compose) { store.share(status.url) }
             Divider()
             if !status.url.isEmpty {
                 Button("Copy Link", symbol: .link) {
-                    store.copyToClipboard(status.url, feedback: "Copied post link")
+                    store.copy(status.url, "Copied post link")
                 }
                 Button("Open in Browser", symbol: .arrowOut) {
-                    store.openExternalURL(status.url)
+                    store.openInBrowser(status.url)
                 }
             }
             if !plainText.isEmpty {
                 Button("Copy Text", symbol: .copy) {
-                    store.copyToClipboard(plainText, feedback: "Copied post text")
+                    store.copy(plainText, "Copied post text")
                 }
             }
             Divider()
             Button(status.bookmarked ? "Remove Bookmark" : "Bookmark", symbol: .bookmark) {
-                store.toggleBookmark(status.id)
+                store.toggle(.bookmark, status)
             }
             Button("Filter Posts from \(status.account.handle)", symbol: .filter) {
-                store.addFilterRule(
-                    title: status.account.handle,
-                    keyword: status.account.username,
-                    action: .warn
-                )
+                store.filter.add(.account(status.account.acct), .warn)
             }
         })
     }
@@ -384,7 +378,7 @@ struct StatusCardView: View {
         helpText: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        Button(helpText, action: action) {
             HStack(spacing: 5) {
                 Image(symbol)
                     .symbolStyle(.symbol(14).color(active ? activeColor : nil))
@@ -402,11 +396,10 @@ struct StatusCardView: View {
     }
 }
 
-/// Interactive Mastodon poll with animated vote distribution bars.
+/// A question with some answers.
 struct PollCardView: View {
-    let statusID: String
-    let poll: MastodonPoll
-    let store: MasthainStore
+    let status: MastodonStatus, poll: MastodonPoll, store: MasthainStore
+    @State private var chosen: Set<Int> = []
 
     var body: AnyView {
         let showResults = poll.voted || poll.expired
@@ -416,14 +409,14 @@ struct PollCardView: View {
             ForEach(0..<poll.options.count) { idx in
                 let opt = poll.options[idx]
                 let pct = Double(opt.votesCount) / Double(total)
-                let chosen = poll.ownVotes.contains(idx)
+                let isMine = poll.ownVotes.contains(idx)
 
                 if showResults {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text(chosen ? "✓ \(opt.title)" : opt.title)
+                            Text(isMine ? "✓ \(opt.title)" : opt.title)
                                 .font(.caption)
-                                .fontWeight(chosen ? 650 : 450)
+                                .fontWeight(isMine ? 650 : 450)
                             Spacer()
                             Text("\(Int((pct * 100.0).rounded()))%")
                                 .font(.caption)
@@ -432,18 +425,17 @@ struct PollCardView: View {
                         }
                         ProgressView(value: pct)
                     }
+                } else if poll.multiple {
+                    Toggle(opt.title, isOn: Binding(get: { chosen.contains(idx) }, set: { if $0 { chosen.insert(idx) } else { chosen.remove(idx) } }))
                 } else {
-                    Button(opt.title) {
-                        store.votePoll(statusID: statusID, optionIndex: idx)
-                    }
+                    Button(opt.title) { store.vote([idx], on: status) }
                 }
             }
 
+            if poll.multiple && !showResults { Button("Vote") { store.vote(chosen.sorted(), on: status) }.buttonStyle(.prominent).disabled(chosen.isEmpty) }
             HStack(spacing: 8) {
                 Text("\(poll.votesCount) votes").font(.caption).secondary().monospacedDigit()
-                if !poll.expiresLabel.isEmpty {
-                    Text("· \(poll.expiresLabel)").font(.caption).secondary()
-                }
+                if poll.expired { Text("· Closed").font(.caption).secondary() }
                 if poll.voted {
                     Text("· Voted").font(.caption).foregroundStyle(store.accentColor)
                 }
@@ -454,15 +446,14 @@ struct PollCardView: View {
     }
 }
 
-/// Editorial OpenGraph link preview card featuring a full-width hero banner image, provider label,
-/// clickable headline/description, and quick context menu actions.
+/// What a link leads to.
 struct LinkPreviewCardView: View {
     let card: MastodonCard
     let store: MasthainStore
 
     var body: AnyView {
-        let thumb = store.remotePhoto(for: card.imageURL)
-        let blur = store.blurHashPhoto(for: card.blurHash.string, width: 40, height: 22)
+        let thumb = store.media.photo(card.imageURL)?.photo?.frames.first
+        let blur = store.blurs[card.blurHash]
         let hasVisual = !card.imageURL.isEmpty || !card.blurHash.isEmpty
         let heroHeight: Float = store.displayDensity == .compact ? 130 : 185
 
@@ -500,27 +491,21 @@ struct LinkPreviewCardView: View {
         .cornerRadius(12)
         .border(Color(0x8E8E93).opacity(0.26), width: 1, radius: 12)
         .onTapGesture {
-            if !card.url.isEmpty { store.openExternalURL(card.url) }
+            if !card.url.isEmpty { store.openInBrowser(card.url) }
         }
         .contextMenu {
             if !card.url.isEmpty {
-                Button("Open in Browser", symbol: .arrowOut) { store.openExternalURL(card.url) }
+                Button("Open in Browser", symbol: .arrowOut) { store.openInBrowser(card.url) }
                 Button("Copy Link", symbol: .link) {
-                    store.copyToClipboard(card.url, feedback: "Copied article link")
+                    store.copy(card.url, "Copied article link")
                 }
-                Button("Share in New Post", symbol: .compose) { store.quoteCard(card) }
+                Button("Share in New Post", symbol: .compose) { store.share(card.url, title: card.title) }
             }
         })
     }
 
     private func hostFromURL(_ url: String) -> String {
-        let s = url.utf8Span.span
-        var start = 0
-        if s.count >= 8 && spanEqualsASCII(s.extracting(0..<8), "https://") { start = 8 }
-        else if s.count >= 7 && spanEqualsASCII(s.extracting(0..<7), "http://") { start = 7 }
-        var end = s.count
-        for i in start..<s.count where s[i] == 0x2F { end = i; break }
-        let host = stringFromSpan(s.extracting(start..<end))
-        return host.isEmpty ? "Link" : host
+        let parts = url.split(separator: "/", maxSplits: 2)
+        return parts.count > 1 ? String(parts[1]) : "Link"
     }
 }

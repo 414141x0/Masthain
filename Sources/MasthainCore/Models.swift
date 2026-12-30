@@ -1,17 +1,14 @@
-// Models.swift — Clean Mastodon REST v1/v2 domain models and ISO-8601 relative time formatter.
+// What a Mastodon server tells: posts, people, and what belongs to them.
 
+public import JSON
+import Loom
 import TLS
 
-// MARK: - StatusVisibility
+/// Who gets to see a post.
+public enum StatusVisibility: String, CaseIterable, Hashable, Sendable {
+    case `public`, unlisted, `private`, direct
 
-/// Privacy scope of a Mastodon status.
-public enum StatusVisibility: UInt8, CaseIterable, Hashable, Sendable {
-    case `public` = 0
-    case unlisted = 1
-    case `private` = 2
-    case direct = 3
-
-    /// Human-readable display label.
+    /// How it is called in the interface.
     public var label: String {
         switch self {
         case .public: "Public"
@@ -20,581 +17,362 @@ public enum StatusVisibility: UInt8, CaseIterable, Hashable, Sendable {
         case .direct: "Mentioned Only"
         }
     }
-
-    /// Mastodon REST API wire string.
-    public var apiName: String {
-        switch self {
-        case .public: "public"
-        case .unlisted: "unlisted"
-        case .private: "private"
-        case .direct: "direct"
-        }
-    }
-
-    /// Parses a wire visibility string directly from a borrowed `Span<UInt8>`.
-    public static func fromAPI(_ span: borrowing Span<UInt8>) -> StatusVisibility {
-        if spanEqualsASCII(span, "unlisted") { return .unlisted }
-        if spanEqualsASCII(span, "private") { return .private }
-        if spanEqualsASCII(span, "direct") { return .direct }
-        return .public
-    }
 }
 
-// MARK: - TimelineKind
-
-/// Feed endpoints supported by ``Masthain``.
+/// The timelines there are.
 public enum TimelineKind: Int, CaseIterable, Hashable, Sendable {
-    case home = 0
-    case local = 1
-    case federated = 2
-    case trending = 3
-    case bookmarks = 4
+    case home, local, federated, trending, bookmarks
 
-    /// Display title shown in sidebars and timeline pickers.
-    public var title: String {
-        switch self {
-        case .home: "Home"
-        case .local: "Local"
-        case .federated: "Federated"
-        case .trending: "Trending"
-        case .bookmarks: "Bookmarks"
-        }
-    }
-
-    /// `true` when this timeline requires an authenticated Mastodon Bearer token.
-    public var requiresAuth: Bool {
-        self == .home || self == .bookmarks
-    }
+    /// Whether only somebody who is signed in has one.
+    public var requiresAuth: Bool { self == .home || self == .bookmarks }
 }
 
-// MARK: - SessionCredentials
-
-/// Connection and optional OAuth/access-token credentials for a Mastodon instance.
+/// A server, and who is signed in there.
 public struct SessionCredentials: Equatable, Hashable, Sendable {
-    /// Normalized Mastodon server domain (for example, `"iosdev.space"` or `"mastodon.social"`).
-    public var instance: String
+    /// The name of the server, such as "mastodon.social".
+    public let instance: String
+    /// What proves who is asking. Empty for guests. It is only ever sent to ``instance``.
+    public let accessToken: String
 
-    /// Optional personal access token (`Authorization: Bearer <token>`). Empty when browsing publicly.
-    public var accessToken: String
-
-    /// `true` when an access token is present.
     public var isSignedIn: Bool { !accessToken.isEmpty }
 
+    /// - Parameter instance: What somebody has typed. Only the name of the server is taken from it.
     public init(instance: String = "iosdev.space", accessToken: String = "") {
         self.instance = Self.normalizeInstance(instance)
         self.accessToken = accessToken
     }
 
-    /// Strips `https://`, `http://`, leading `@`, and trailing path slashes from a user-entered domain.
-    public static func normalizeInstance(_ raw: String) -> String {
-        let bytes = raw.utf8Span.span
-        var start = 0
-        var end = bytes.count
-        while start < end && (bytes[start] == 0x20 || bytes[start] == 0x09 || bytes[start] == 0x0A || bytes[start] == 0x40) {
-            start &+= 1
-        }
-        while end > start && (bytes[end &- 1] == 0x20 || bytes[end &- 1] == 0x09 || bytes[end &- 1] == 0x0A || bytes[end &- 1] == 0x2F) {
-            end &-= 1
-        }
-        let trimmed = bytes.extracting(start..<end)
-        let s = stringFromSpan(trimmed)
-        let lowerBytes = [UInt8](capacity: trimmed.count) { out in
-            for i in 0..<trimmed.count {
-                let b = trimmed[i]
-                out.append((b >= 0x41 && b <= 0x5A) ? (b | 0x20) : b)
-            }
-        }
-        let lower = String(decoding: lowerBytes, as: UTF8.self)
-        let ls = lower.utf8Span.span
-        var offset = 0
-        if ls.count >= 8 && spanEqualsASCII(ls.extracting(0..<8), "https://") {
-            offset = 8
-        } else if ls.count >= 7 && spanEqualsASCII(ls.extracting(0..<7), "http://") {
-            offset = 7
-        }
-        var slash = ls.count
-        for i in offset..<ls.count where ls[i] == 0x2F {
-            slash = i
-            break
-        }
-        let host = stringFromSpan(ls.extracting(offset..<slash))
-        return host.isEmpty ? (s.isEmpty ? "iosdev.space" : s) : host
+    /// The name of a server in what somebody has typed: "https://Mastodon.Social/@me", "@me@mastodon.social" and "mastodon.social" are all the same one.
+    public static func normalizeInstance(_ typed: String) -> String {
+        var name = typed.lowercased().split { $0.isWhitespace }.joined()[...]
+        for scheme in ["https://", "http://"] where name.hasPrefix(scheme) { name = name.dropFirst(scheme.count) }
+        name = name.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        if let at = name.lastIndex(of: "@") { name = name[name.index(after: at)...] }
+        return name.isEmpty ? "iosdev.space" : String(name)
     }
 }
 
-// MARK: - Profile & Account
+// MARK: - People
 
-/// A custom profile metadata row, optionally rel="me"-verified by the server.
+/// What somebody says about themselves, such as a web site.
 public struct ProfileField: Equatable, Hashable, Sendable {
-    public let name: String
-    public let value: String
-    public let isVerified: Bool
-
-    public init(name: String, value: String, isVerified: Bool = false) {
-        self.name = name
-        self.value = value
-        self.isVerified = isVerified
-    }
+    public var name = "", value = ""
+    /// Whether the site links back, and so belongs to them.
+    public var isVerified = false
 }
 
-/// A Mastodon user account returned by `/api/v1/accounts` or embedded in a status.
 public struct MastodonAccount: Equatable, Hashable, Identifiable, Sendable {
-    public let id: String
-    public let username: String
-    public let acct: String
-    public var displayName: String
-    public let noteHTML: String
-    public let url: String
-    public let avatarURL: String
-    public let animatedAvatarURL: String
-    public let headerURL: String
-    public let createdAt: SmallUTF8<32>
-    public let avatarBlurHash: SmallUTF8<48>
-    public let headerBlurHash: SmallUTF8<48>
-    public let avatarColorHex: UInt32
-    public let followersCount: Int
-    public let followingCount: Int
-    public let statusesCount: Int
-    public let isBot: Bool
-    public let isLocked: Bool
-    public let fields: [ProfileField]
+    public private(set) var id = ""
+    public var username = "", acct = "", displayName = "", noteHTML = "", url = "", avatarURL = "", headerURL = "", createdAt = ""
+    public var followersCount = 0, followingCount = 0, statusesCount = 0
+    public var isBot = false, isLocked = false
+    public var fields: [ProfileField] = []
 
-    /// Display name falling back to ``username`` when blank.
-    public var effectiveName: String {
-        displayName.isEmpty ? username : displayName
+    public init(id: String, username: String = "", acct: String = "") { self.id = id; self.username = username; self.acct = acct }
+
+    /// The name they gave themselves, or the one they have on their server.
+    public var effectiveName: String { displayName.isEmpty ? username : displayName }
+    /// "@name" for somebody on the same server, and "@name@server" for others.
+    public var handle: String { "@\(acct)" }
+    /// "Joined Mar 2024".
+    public var formattedJoinedDate: String { RelativeTime.month(createdAt).map { "Joined \($0)" } ?? "" }
+    /// A colour of their own, for as long as their picture isn't there.
+    public var avatarColorHex: UInt32 {
+        let colors: InlineArray<8, UInt32> = [0x5E5CE6, 0x0A84FF, 0x30D158, 0xFF9F0A, 0xFF375F, 0xBF5AF2, 0x64D2FF, 0xAC8E68]
+        return colors[Int(acct.utf8.reduce(2166136261 as UInt32) { ($0 ^ UInt32($1)) &* 16777619 } & 7)]
     }
 
-    /// Formatted `@handle` string.
-    public var handle: String {
-        acct.hasPrefix("@") ? acct : "@\(acct)"
-    }
-
-    /// Human-readable join month & year (for example, `"Joined Mar 2024"`), or empty if unavailable.
-    public var formattedJoinedDate: String {
-        RelativeTime.formatMonthYear(iso8601: createdAt.span)
-    }
-
-    public init(
-        id: String,
-        username: String,
-        acct: String,
-        displayName: String = "",
-        noteHTML: String = "",
-        url: String = "",
-        avatarURL: String = "",
-        animatedAvatarURL: String = "",
-        headerURL: String = "",
-        createdAt: SmallUTF8<32> = SmallUTF8<32>(),
-        avatarBlurHash: SmallUTF8<48> = SmallUTF8<48>("L6PZfSi_.AyE_3t7t7R**0o#DgR4"),
-        headerBlurHash: SmallUTF8<48> = SmallUTF8<48>("LKO2?U%2Tw=w]~RBVZRi};RPxuwH"),
-        avatarColorHex: UInt32 = 0x5E5CE6,
-        followersCount: Int = 0,
-        followingCount: Int = 0,
-        statusesCount: Int = 0,
-        isBot: Bool = false,
-        isLocked: Bool = false,
-        fields: [ProfileField] = []
-    ) {
-        self.id = id
-        self.username = username
-        self.acct = acct
-        self.displayName = displayName
-        self.noteHTML = noteHTML
-        self.url = url
-        self.avatarURL = avatarURL
-        self.animatedAvatarURL = animatedAvatarURL.isEmpty ? avatarURL : animatedAvatarURL
-        self.headerURL = headerURL
-        self.createdAt = createdAt
-        self.avatarBlurHash = avatarBlurHash
-        self.headerBlurHash = headerBlurHash
-        self.avatarColorHex = avatarColorHex
-        self.followersCount = followersCount
-        self.followingCount = followingCount
-        self.statusesCount = statusesCount
-        self.isBot = isBot
-        self.isLocked = isLocked
-        self.fields = fields
-    }
-}
-
-/// Server relationship state between the signed-in user and another ``MastodonAccount``.
-public struct AccountRelationship: Equatable, Hashable, Sendable {
-    public let id: String
-    public var following: Bool
-    public var followedBy: Bool
-    public var muting: Bool
-    public var blocking: Bool
-    public var requested: Bool
-
-    public init(
-        id: String,
-        following: Bool = false,
-        followedBy: Bool = false,
-        muting: Bool = false,
-        blocking: Bool = false,
-        requested: Bool = false
-    ) {
-        self.id = id
-        self.following = following
-        self.followedBy = followedBy
-        self.muting = muting
-        self.blocking = blocking
-        self.requested = requested
-    }
-}
-
-// MARK: - Media, Polls, Cards
-
-/// Kind of media attachment on a Mastodon status.
-public enum MediaKind: UInt8, Hashable, Sendable {
-    case image = 0
-    case gifv = 1
-    case video = 2
-    case audio = 3
-    case unknown = 4
-
-    /// Short badge label for non-still media.
-    public var badge: String {
-        switch self {
-        case .image: "IMG"
-        case .gifv: "GIF"
-        case .video: "VIDEO"
-        case .audio: "AUDIO"
-        case .unknown: "MEDIA"
-        }
-    }
-
-    /// Parses a wire attachment type string from a borrowed `Span<UInt8>`.
-    public static func fromAPI(_ span: borrowing Span<UInt8>) -> MediaKind {
-        if spanEqualsASCII(span, "image") { return .image }
-        if spanEqualsASCII(span, "gifv") { return .gifv }
-        if spanEqualsASCII(span, "video") { return .video }
-        if spanEqualsASCII(span, "audio") { return .audio }
-        return .unknown
-    }
-}
-
-/// An image, GIF, video, or audio attachment on a ``MastodonStatus``.
-public struct MastodonAttachment: Equatable, Hashable, Identifiable, Sendable {
-    public let id: String
-    public let kind: MediaKind
-    public let url: String
-    public let previewURL: String
-    public let remoteURL: String
-    public let altText: String
-    public let blurHash: SmallUTF8<48>
-    public let width: Int
-    public let height: Int
-    public let duration: Double
-    public let focusX: Float
-    public let focusY: Float
-
-    /// Best still image URL for inline feed display (`previewURL` preferred over full `url`).
-    public var displayImageURL: String {
-        previewURL.isEmpty ? url : previewURL
-    }
-
-    /// Best full-resolution URL for lightbox inspection or download.
-    public var fullResolutionURL: String {
-        if !url.isEmpty { return url }
-        if !remoteURL.isEmpty { return remoteURL }
-        return previewURL
-    }
-
-    /// Best streamable/downloadable media URL for video, GIFV, or audio playback.
-    public var playableURL: String {
-        if !url.isEmpty { return url }
-        return remoteURL
-    }
-
-    /// `true` when this attachment carries a playable video stream (`.video` or `.gifv`).
-    public var isPlayableVideo: Bool {
-        kind == .video || kind == .gifv
-    }
-
-    /// `true` when this attachment is an audio clip.
-    public var isAudio: Bool {
-        kind == .audio
-    }
-
-    /// Natural width-to-height ratio clamped to sensible presentation bounds.
-    public var aspectRatio: Float {
-        guard width > 0, height > 0 else { return 1.5 }
-        return min(max(Float(width) / Float(height), 0.45), 3.0)
-    }
-
-    /// Resolution string (for example, `"1920×1080"`), or empty if unknown.
-    public var resolutionLabel: String {
-        guard width > 0, height > 0 else { return "" }
-        return "\(width)×\(height)"
-    }
-
-    /// Formatted playback duration (`"0:14"`, `"1:08"`), or empty if unknown.
-    public var formattedDuration: String {
-        guard duration > 0.25 else { return "" }
-        let total = Int(duration.rounded())
-        let h = total / 3600
-        let m = (total / 60) % 60
-        let s = total % 60
-        let ss = s < 10 ? "0\(s)" : "\(s)"
-        if h > 0 {
-            let mm = m < 10 ? "0\(m)" : "\(m)"
-            return "\(h):\(mm):\(ss)"
-        }
-        return "\(m):\(ss)"
-    }
-
-    /// Safe suggested download filename derived directly from ``fullResolutionURL`` without Foundation.
-    public var suggestedFilename: String {
-        let urlStr = fullResolutionURL
-        let src = urlStr.utf8Span.span
-        var end = src.count
-        for i in 0..<src.count where src[i] == 0x3F || src[i] == 0x23 {
-            end = i
-            break
-        }
-        var dot = -1
-        var slash = -1
-        var idx = end &- 1
-        while idx >= 0 {
-            let b = src[idx]
-            if b == 0x2F { slash = idx; break }
-            if b == 0x2E && dot < 0 { dot = idx }
-            idx &-= 1
-        }
-        var ext = ""
-        if dot > slash && dot &+ 1 < end && (end &- dot) <= 6 {
-            ext = stringFromSpan(src.extracting((dot &+ 1)..<end))
-        }
-        if ext.isEmpty {
-            ext = switch kind {
-            case .image: "jpg"
-            case .gifv, .video: "mp4"
-            case .audio: "mp3"
-            case .unknown: "bin"
+    /// `nil` if there is no account here.
+    public init?(_ json: inout JSONReader) {
+        var moving = ("", "")
+        json.object { key, json in
+            switch key {
+            case "id": json.read(&id)
+            case "username": json.read(&username)
+            case "acct": json.read(&acct)
+            case "display_name": json.read(&displayName)
+            case "note": json.read(&noteHTML)
+            case "url": json.read(&url)
+            case "created_at": json.read(&createdAt)
+            case "avatar": json.read(&moving.0)
+            case "avatar_static": json.read(&avatarURL)
+            case "header": json.read(&moving.1)
+            case "header_static": json.read(&headerURL)
+            case "followers_count": json.read(&followersCount)
+            case "following_count": json.read(&followingCount)
+            case "statuses_count": json.read(&statusesCount)
+            case "bot": json.read(&isBot)
+            case "locked": json.read(&isLocked)
+            case "fields":
+                fields = json.compactMap {
+                    var f = ProfileField()
+                    $0.object { key, json in
+                        switch key {
+                        case "name": json.read(&f.name)
+                        case "value": json.read(&f.value)
+                        case "verified_at": f.isVerified = json.string() != nil
+                        default: break
+                        }
+                    }
+                    f.value = HTMLToRichText.convert(f.value).string
+                    return f.name.isEmpty ? nil : f
+                }
+            default: break
             }
         }
-        return "Masthain-\(id).\(ext)"
-    }
-
-    public init(
-        id: String,
-        kind: MediaKind = .image,
-        url: String = "",
-        previewURL: String = "",
-        remoteURL: String = "",
-        altText: String = "",
-        blurHash: SmallUTF8<48> = SmallUTF8<48>(),
-        width: Int = 1200,
-        height: Int = 800,
-        duration: Double = 0,
-        focusX: Float = 0,
-        focusY: Float = 0
-    ) {
-        self.id = id
-        self.kind = kind
-        self.url = url
-        self.previewURL = previewURL
-        self.remoteURL = remoteURL
-        self.altText = altText
-        self.blurHash = blurHash
-        self.width = width
-        self.height = height
-        self.duration = duration
-        self.focusX = focusX
-        self.focusY = focusY
+        if id.isEmpty { return nil }
+        if acct.isEmpty { acct = username }
+        if avatarURL.isEmpty { avatarURL = moving.0 }
+        if headerURL.isEmpty { headerURL = moving.1 }
     }
 }
 
-/// A single option within a ``MastodonPoll``.
+/// How somebody who is signed in and another one stand to each other.
+public struct AccountRelationship: Equatable, Hashable, Sendable {
+    public private(set) var id = ""
+    public var following = false, followedBy = false, muting = false, blocking = false, requested = false
+
+    public init(id: String) { self.id = id }
+    public init?(_ json: inout JSONReader) {
+        json.object { key, json in
+            switch key {
+            case "id": json.read(&id)
+            case "following": json.read(&following)
+            case "followed_by": json.read(&followedBy)
+            case "muting": json.read(&muting)
+            case "blocking": json.read(&blocking)
+            case "requested": json.read(&requested)
+            default: break
+            }
+        }
+        if id.isEmpty { return nil }
+    }
+}
+
+// MARK: - What is in a post
+
+public enum MediaKind: String, Hashable, Sendable {
+    case image, gifv, video, audio, unknown
+}
+
+/// A picture, a film or a sound.
+public struct MastodonAttachment: Equatable, Hashable, Identifiable, Sendable {
+    public private(set) var id = ""
+    public var kind = MediaKind.image, url = "", previewURL = "", remoteURL = "", altText = "", blurHash = ""
+    /// 0 if the server doesn't say.
+    public var width = 0, height = 0, duration = 0.0
+
+    public init(id: String) { self.id = id }
+    public init?(_ json: inout JSONReader) {
+        var small = (0, 0)
+        json.object { key, json in
+            switch key {
+            case "id": json.read(&id)
+            case "type": kind = MediaKind(rawValue: json.string() ?? "") ?? .unknown
+            case "url": json.read(&url)
+            case "preview_url": json.read(&previewURL)
+            case "remote_url": json.read(&remoteURL)
+            case "description": json.read(&altText)
+            case "blurhash": json.read(&blurHash)
+            case "meta":
+                json.object { key, json in
+                    let isSmall = key == "small"
+                    if key == "duration" { json.read(&duration) }
+                    guard isSmall || key == "original" else { return }
+                    json.object { key, json in
+                        switch key {
+                        case "width": if isSmall { json.read(&small.0) } else { json.read(&width) }
+                        case "height": if isSmall { json.read(&small.1) } else { json.read(&height) }
+                        case "duration": json.read(&duration)
+                        default: break
+                        }
+                    }
+                }
+            default: break
+            }
+        }
+        if id.isEmpty { return nil }
+        if width <= 0 || height <= 0 { (width, height) = small }
+    }
+
+    /// The still picture for a timeline. Empty if a film has none.
+    public var displayImageURL: String { !previewURL.isEmpty ? previewURL : kind == .image ? url : "" }
+    /// The file itself.
+    public var fullResolutionURL: String { !url.isEmpty ? url : !remoteURL.isEmpty ? remoteURL : previewURL }
+    public var isPlayableVideo: Bool { kind == .video || kind == .gifv }
+    public var isAudio: Bool { kind == .audio }
+    /// Its width by its height, but nothing that would be only a stripe.
+    public var aspectRatio: Float { width > 0 && height > 0 ? min(max(Float(width) / Float(height), 0.45), 3) : 1.5 }
+    public var resolutionLabel: String { width > 0 && height > 0 ? "\(width)×\(height)" : "" }
+    /// "0:14", or nothing if it isn't known.
+    public var formattedDuration: String { duration > 0.25 ? RelativeTime.clock(duration) : "" }
+    /// A name for it on the disk.
+    public var suggestedFilename: String {
+        let path = fullResolutionURL.prefix { $0 != "?" && $0 != "#" }, name = path[(path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex)...]
+        var ending = name.lastIndex(of: ".").map { String(name[name.index(after: $0)...]) } ?? ""
+        if ending.isEmpty || ending.utf8.count > 5 { ending = switch kind { case .image: "jpg"; case .gifv, .video: "mp4"; case .audio: "mp3"; case .unknown: "bin" } }
+        return "Masthain-\(id).\(ending)"
+    }
+}
+
 public struct PollOption: Equatable, Hashable, Sendable {
-    public let title: String
-    public var votesCount: Int
-
-    public init(title: String, votesCount: Int) {
-        self.title = title
-        self.votesCount = votesCount
-    }
+    public var title = "", votesCount = 0
 }
 
-/// An interactive Mastodon poll attached to a status.
 public struct MastodonPoll: Equatable, Hashable, Identifiable, Sendable {
-    public let id: String
-    public let multiple: Bool
-    public let expired: Bool
-    public var voted: Bool
-    public var ownVotes: [Int]
-    public var votesCount: Int
-    public var options: [PollOption]
-    public let expiresLabel: String
+    public private(set) var id = ""
+    public var multiple = false, expired = false, voted = false, ownVotes: [Int] = [], votesCount = 0, options: [PollOption] = []
 
-    public init(
-        id: String,
-        multiple: Bool = false,
-        expired: Bool = false,
-        voted: Bool = false,
-        ownVotes: [Int] = [],
-        votesCount: Int = 0,
-        options: [PollOption],
-        expiresLabel: String = ""
-    ) {
-        self.id = id
-        self.multiple = multiple
-        self.expired = expired
-        self.voted = voted
-        self.ownVotes = ownVotes
-        self.votesCount = votesCount
-        self.options = options
-        self.expiresLabel = expiresLabel
+    public init?(_ json: inout JSONReader) {
+        json.object { key, json in
+            switch key {
+            case "id": json.read(&id)
+            case "multiple": json.read(&multiple)
+            case "expired": json.read(&expired)
+            case "voted": json.read(&voted)
+            case "votes_count": json.read(&votesCount)
+            case "own_votes": ownVotes = json.compactMap { $0.integer() }
+            case "options":
+                options = json.compactMap {
+                    var o = PollOption()
+                    return $0.object { key, json in
+                        switch key {
+                        case "title": json.read(&o.title)
+                        case "votes_count": json.read(&o.votesCount)
+                        default: break
+                        }
+                    } ? o : nil
+                }
+            default: break
+            }
+        }
+        if id.isEmpty || options.isEmpty { return nil }
     }
 }
 
-/// An OpenGraph preview card embedded in a status or trending links feed.
+/// What a link leads to.
 public struct MastodonCard: Equatable, Hashable, Sendable {
-    public let url: String
-    public let title: String
-    public let description: String
-    public let providerName: String
-    public let imageURL: String
-    public let blurHash: SmallUTF8<48>
+    public var url = "", title = "", description = "", providerName = "", imageURL = "", blurHash = ""
 
-    public init(
-        url: String,
-        title: String,
-        description: String = "",
-        providerName: String = "",
-        imageURL: String = "",
-        blurHash: SmallUTF8<48> = SmallUTF8<48>()
-    ) {
-        self.url = url
-        self.title = title
-        self.description = description
-        self.providerName = providerName
-        self.imageURL = imageURL
-        self.blurHash = blurHash
+    public init?(_ json: inout JSONReader) {
+        json.object { key, json in
+            switch key {
+            case "url": json.read(&url)
+            case "title": json.read(&title)
+            case "description": json.read(&description)
+            case "provider_name": json.read(&providerName)
+            case "image": json.read(&imageURL)
+            case "blurhash": json.read(&blurHash)
+            default: break
+            }
+        }
+        if title.isEmpty { return nil }
     }
 }
 
-// MARK: - MastodonStatus
+// MARK: - Posts
 
-/// A Mastodon post (status), optionally representing a boosted post via ``rebloggedBy``.
 public struct MastodonStatus: Equatable, Hashable, Identifiable, Sendable {
-    public let id: String
-    public let url: String
-    public let createdAt: SmallUTF8<32>
-    public let relativeTime: String
+    public private(set) var id = ""
     public var account: MastodonAccount
-    public let rebloggedBy: MastodonAccount?
-    public let contentHTML: String
-    public let spoilerText: String
-    public let visibility: StatusVisibility
-    public var sensitive: Bool
-    public let inReplyToId: String?
-    public var repliesCount: Int
-    public var reblogsCount: Int
-    public var favouritesCount: Int
-    public var reblogged: Bool
-    public var favourited: Bool
-    public var bookmarked: Bool
-    public let attachments: [MastodonAttachment]
-    public var poll: MastodonPoll?
-    public let card: MastodonCard?
-    public let tags: [String]
-    public let instanceDomain: String
-    public var language: SmallUTF8<8>
+    /// Who passed it on, if this is somebody else's post in their timeline.
+    public var rebloggedBy: MastodonAccount?
+    public var url = "", createdAt = "", contentHTML = "", spoilerText = "", language = ""
+    public var visibility = StatusVisibility.public, sensitive = false, inReplyToId: String?
+    public var repliesCount = 0, reblogsCount = 0, favouritesCount = 0
+    public var reblogged = false, favourited = false, bookmarked = false
+    public var attachments: [MastodonAttachment] = [], poll: MastodonPoll?, card: MastodonCard?
+    /// The names of those it speaks to, as in ``MastodonAccount/acct``.
+    public var mentions: [String] = []
 
-    /// `true` when this post has a non-empty content warning / spoiler text.
+    public init(id: String, account: MastodonAccount) { self.id = id; self.account = account }
+
+    public init?(_ json: inout JSONReader) { self.init(&json, isInner: false) }
+    private init?(_ json: inout JSONReader, isInner: Bool) {
+        var author: MastodonAccount?, inner: MastodonStatus?
+        account = MastodonAccount(id: "")
+        json.object { key, json in
+            switch key {
+            case "id": json.read(&id)
+            case "account": author = MastodonAccount(&json)
+            case "url": json.read(&url)
+            case "created_at": json.read(&createdAt)
+            case "content": json.read(&contentHTML)
+            case "spoiler_text": json.read(&spoilerText)
+            case "language": json.read(&language)
+            case "visibility": visibility = StatusVisibility(rawValue: json.string() ?? "") ?? .private
+            case "sensitive": json.read(&sensitive)
+            case "in_reply_to_id": inReplyToId = json.string()
+            case "replies_count": json.read(&repliesCount)
+            case "reblogs_count": json.read(&reblogsCount)
+            case "favourites_count": json.read(&favouritesCount)
+            case "reblogged": json.read(&reblogged)
+            case "favourited": json.read(&favourited)
+            case "bookmarked": json.read(&bookmarked)
+            case "media_attachments": attachments = json.compactMap { MastodonAttachment(&$0) }
+            case "poll": poll = MastodonPoll(&json)
+            case "card": card = MastodonCard(&json)
+            case "mentions": mentions = json.compactMap { var name = ""; $0.object { key, json in if key == "acct" { json.read(&name) } }; return name.isEmpty ? nil : name }
+            // Nobody can pass on what is passed on already.
+            case "reblog": if !isInner { inner = MastodonStatus(&json, isInner: true) }
+            default: break
+            }
+        }
+        guard !id.isEmpty, let author else { return nil }
+        if let inner { self = inner; rebloggedBy = author } else { account = author }
+        // What needs a warning is not shown without one.
+        if !spoilerText.isEmpty { sensitive = true }
+    }
+
+    /// Puts a mark on it or takes one away, and counts that.
+    public mutating func set(_ mark: StatusMark, _ isOn: Bool) {
+        let step = isOn ? 1 : -1
+        switch mark {
+        case .favourite: if favourited != isOn { favourited = isOn; favouritesCount = max(0, favouritesCount + step) }
+        case .reblog: if reblogged != isOn { reblogged = isOn; reblogsCount = max(0, reblogsCount + step) }
+        case .bookmark: bookmarked = isOn
+        }
+    }
+    public func has(_ mark: StatusMark) -> Bool {
+        switch mark { case .favourite: favourited; case .reblog: reblogged; case .bookmark: bookmarked }
+    }
+    /// Takes over what has changed on the server, and keeps where it was seen.
+    public mutating func update(from new: MastodonStatus) {
+        let booster = rebloggedBy
+        if new.id == id { self = new; rebloggedBy = booster }
+    }
+
     public var hasSpoiler: Bool { !spoilerText.isEmpty }
-
-    /// Full formatted UTC timestamp for thread detail inspection.
-    public var formattedFullTimestamp: String {
-        RelativeTime.formatFull(iso8601: createdAt.span)
-    }
-
-    public init(
-        id: String,
-        url: String = "",
-        createdAt: SmallUTF8<32> = SmallUTF8<32>(),
-        relativeTime: String = "",
-        account: MastodonAccount,
-        rebloggedBy: MastodonAccount? = nil,
-        contentHTML: String,
-        spoilerText: String = "",
-        visibility: StatusVisibility = .public,
-        sensitive: Bool = false,
-        inReplyToId: String? = nil,
-        repliesCount: Int = 0,
-        reblogsCount: Int = 0,
-        favouritesCount: Int = 0,
-        reblogged: Bool = false,
-        favourited: Bool = false,
-        bookmarked: Bool = false,
-        attachments: [MastodonAttachment] = [],
-        poll: MastodonPoll? = nil,
-        card: MastodonCard? = nil,
-        tags: [String] = [],
-        instanceDomain: String = "iosdev.space",
-        language: SmallUTF8<8> = SmallUTF8<8>("en")
-    ) {
-        self.id = id
-        self.url = url
-        self.createdAt = createdAt
-        self.relativeTime = relativeTime.isEmpty ? RelativeTime.format(iso8601: createdAt.span) : relativeTime
-        self.account = account
-        self.rebloggedBy = rebloggedBy
-        self.contentHTML = contentHTML
-        self.spoilerText = spoilerText
-        self.visibility = visibility
-        self.sensitive = sensitive
-        self.inReplyToId = inReplyToId
-        self.repliesCount = repliesCount
-        self.reblogsCount = reblogsCount
-        self.favouritesCount = favouritesCount
-        self.reblogged = reblogged
-        self.favourited = favourited
-        self.bookmarked = bookmarked
-        self.attachments = attachments
-        self.poll = poll
-        self.card = card
-        self.tags = tags
-        self.instanceDomain = instanceDomain
-        self.language = language
-    }
+    /// "4m", "2h" or "3d", as of now.
+    public var relativeTime: String { RelativeTime.format(createdAt) }
+    /// When it was posted, in seconds since the beginning of 1970.
+    public var seconds: Double? { RelativeTime.seconds(createdAt).map { Double($0) } }
 }
 
-// MARK: - Context, Notifications, Explore, Search
+/// What somebody can do with a post of others.
+public enum StatusMark: String, Sendable { case favourite, reblog, bookmark }
 
-/// Ancestor and descendant replies returned by `/api/v1/statuses/:id/context`.
+/// What a post answers, and what answers it.
 public struct StatusContext: Equatable, Sendable {
-    public let ancestors: [MastodonStatus]
-    public let descendants: [MastodonStatus]
+    public var ancestors: [MastodonStatus] = [], descendants: [MastodonStatus] = []
 
-    public init(ancestors: [MastodonStatus] = [], descendants: [MastodonStatus] = []) {
-        self.ancestors = ancestors
-        self.descendants = descendants
+    public init() {}
+    public init(_ json: inout JSONReader) {
+        json.object { key, json in
+            switch key {
+            case "ancestors": ancestors = json.compactMap { MastodonStatus(&$0) }
+            case "descendants": descendants = json.compactMap { MastodonStatus(&$0) }
+            default: break
+            }
+        }
     }
 }
 
-/// Notification event categories supported by Mastodon `/api/v1/notifications`.
-public enum NotificationKind: UInt8, CaseIterable, Hashable, Sendable {
-    case mention = 0
-    case reblog = 1
-    case favourite = 2
-    case follow = 3
-    case followRequest = 4
-    case poll = 5
+public enum NotificationKind: String, CaseIterable, Hashable, Sendable {
+    case mention, reblog, favourite, follow, poll, status, update, quote
+    case followRequest = "follow_request"
 
-    /// Parses a Mastodon wire notification type directly from `Span<UInt8>`.
-    public static func fromAPI(_ span: borrowing Span<UInt8>) -> NotificationKind {
-        if spanEqualsASCII(span, "reblog") { return .reblog }
-        if spanEqualsASCII(span, "favourite") { return .favourite }
-        if spanEqualsASCII(span, "follow") { return .follow }
-        if spanEqualsASCII(span, "follow_request") { return .followRequest }
-        if spanEqualsASCII(span, "poll") { return .poll }
-        return .mention
-    }
-
-    /// Verb phrase describing the notification action.
+    /// What follows the name of who did it.
     public var verb: String {
         switch self {
         case .mention: "mentioned you"
@@ -602,169 +380,193 @@ public enum NotificationKind: UInt8, CaseIterable, Hashable, Sendable {
         case .favourite: "favourited your post"
         case .follow: "followed you"
         case .followRequest: "requested to follow you"
-        case .poll: "poll has ended"
+        case .poll: "ran a poll that has ended"
+        case .status: "posted"
+        case .update: "edited a post"
+        case .quote: "quoted your post"
         }
     }
 }
 
-/// A Mastodon notification returned by `/api/v1/notifications`.
 public struct MastodonNotification: Equatable, Hashable, Identifiable, Sendable {
-    public let id: String
-    public let kind: NotificationKind
-    public let account: MastodonAccount
-    public let status: MastodonStatus?
-    public let relativeTime: String
+    public private(set) var id = ""
+    public var kind: NotificationKind, account: MastodonAccount, status: MastodonStatus?, createdAt = ""
+    public var relativeTime: String { RelativeTime.format(createdAt) }
 
-    public init(
-        id: String,
-        kind: NotificationKind,
-        account: MastodonAccount,
-        status: MastodonStatus? = nil,
-        relativeTime: String = ""
-    ) {
-        self.id = id
-        self.kind = kind
-        self.account = account
-        self.status = status
-        self.relativeTime = relativeTime
+    /// `nil` also for kinds that this app knows nothing about, such as those for moderators.
+    public init?(_ json: inout JSONReader) {
+        var type: NotificationKind?, who: MastodonAccount?
+        kind = .mention; account = MastodonAccount(id: "")
+        json.object { key, json in
+            switch key {
+            case "id": json.read(&id)
+            case "type": type = json.string().flatMap(NotificationKind.init)
+            case "created_at": json.read(&createdAt)
+            case "account": who = MastodonAccount(&json)
+            case "status": status = MastodonStatus(&json)
+            default: break
+            }
+        }
+        guard !id.isEmpty, let type, let who else { return nil }
+        kind = type; account = who
     }
 }
 
-/// A trending hashtag returned by `/api/v1/trends/tags`.
+/// A hashtag that many use now.
 public struct TrendingTag: Equatable, Hashable, Identifiable, Sendable {
     public var id: String { name }
-    public let name: String
-    public let url: String
-    public let totalUses: Int
-    public let totalAccounts: Int
+    public var name = "", url = "", totalUses = 0, totalAccounts = 0
 
-    public init(name: String, url: String = "", totalUses: Int, totalAccounts: Int) {
-        self.name = name
-        self.url = url
-        self.totalUses = totalUses
-        self.totalAccounts = totalAccounts
+    public init(name: String, totalUses: Int = 0, totalAccounts: Int = 0) { self.name = name; self.totalUses = totalUses; self.totalAccounts = totalAccounts }
+    public init?(_ json: inout JSONReader) {
+        json.object { key, json in
+            switch key {
+            case "name": json.read(&name)
+            case "url": json.read(&url)
+            case "history":
+                json.array {
+                    $0.object { key, json in
+                        switch key {
+                        case "uses": totalUses &+= json.integer() ?? 0
+                        case "accounts": totalAccounts &+= json.integer() ?? 0
+                        default: break
+                        }
+                    }
+                }
+            default: break
+            }
+        }
+        if name.isEmpty { return nil }
     }
 }
 
-/// Combined live search results returned by `/api/v2/search`.
 public struct SearchResults: Equatable, Sendable {
-    public let accounts: [MastodonAccount]
-    public let statuses: [MastodonStatus]
-    public let hashtags: [TrendingTag]
+    public var accounts: [MastodonAccount] = [], statuses: [MastodonStatus] = [], hashtags: [TrendingTag] = []
+    public var isEmpty: Bool { accounts.isEmpty && statuses.isEmpty && hashtags.isEmpty }
 
-    public var isEmpty: Bool {
-        accounts.isEmpty && statuses.isEmpty && hashtags.isEmpty
-    }
-
-    public init(
-        accounts: [MastodonAccount] = [],
-        statuses: [MastodonStatus] = [],
-        hashtags: [TrendingTag] = []
-    ) {
-        self.accounts = accounts
-        self.statuses = statuses
-        self.hashtags = hashtags
+    public init() {}
+    public init(_ json: inout JSONReader) {
+        json.object { key, json in
+            switch key {
+            case "accounts": accounts = json.compactMap { MastodonAccount(&$0) }
+            case "statuses": statuses = json.compactMap { MastodonStatus(&$0) }
+            case "hashtags": hashtags = json.compactMap { TrendingTag(&$0) }
+            default: break
+            }
+        }
     }
 }
 
-// MARK: - Zero-Allocation ISO-8601 Relative Time Formatter
+// MARK: - Writing
 
-/// Parses UTC ISO-8601 timestamps (`YYYY-MM-DDTHH:MM:SSZ`) directly from `Span<UInt8>`
-/// and formats human-friendly relative ages (`now`, `4m`, `2h`, `3d`) using POSIX `time(NULL)`.
+/// A post that isn't one yet.
+public struct PostDraft: Equatable, Sendable {
+    public var text = "", spoilerText = "", visibility = StatusVisibility.public, isSensitive = false
+    public var replyTo: MastodonStatus?
+    /// Fewer than two are no poll.
+    public var pollOptions: [String] = [], pollSeconds = 86_400, isPollMultiple = false
+    /// Is sent along, so that a server that got it twice posts it once.
+    public private(set) var key = String(UInt64.random(in: 0...UInt64.max), radix: 36)
+
+    public init(text: String = "") { self.text = text }
+    /// An answer, which begins with the names of all who have a part in it.
+    public static func answer(to status: MastodonStatus, from me: MastodonAccount? = nil) -> PostDraft {
+        var d = PostDraft(), names: [String] = []
+        for name in [status.account.acct] + status.mentions where name != me?.acct && !names.contains(name) { names.append(name) }
+        d.replyTo = status
+        d.text = names.map { "@\($0) " }.joined()
+        // Who answers something that only a few can see doesn't mean to tell everybody.
+        d.visibility = status.visibility
+        d.spoilerText = status.spoilerText
+        return d
+    }
+
+    /// How long the server finds it: a link counts as 23, whatever its length, and of a name in the Fediverse only what is before the server.
+    public var length: Int {
+        (text + spoilerText).split(omittingEmptySubsequences: false) { $0.isWhitespace }.reduce((text + spoilerText).filter { $0.isWhitespace }.count) { n, word in
+            if word.hasPrefix("https://") || word.hasPrefix("http://") { return n + 23 }
+            if word.hasPrefix("@"), let server = word.dropFirst().firstIndex(of: "@") { return n + word[..<server].count }
+            return n + word.count
+        }
+    }
+    /// As the server wants it.
+    public var json: [UInt8] {
+        var json = JSONWriter()
+        json.object {
+            $0.field("status", text)
+            $0.field("visibility", visibility.rawValue)
+            if isSensitive { $0.field("sensitive", true) }
+            if !spoilerText.isEmpty { $0.field("spoiler_text", spoilerText) }
+            $0.field("in_reply_to_id", replyTo?.id)
+            let options = pollOptions.filter { !$0.isEmpty }
+            if options.count >= 2 {
+                $0.field("poll") {
+                    $0.object {
+                        $0.field("options", options)
+                        $0.field("expires_in", max(pollSeconds, 300))
+                        $0.field("multiple", isPollMultiple)
+                    }
+                }
+            }
+        }
+        return json.bytes
+    }
+}
+
+// MARK: - Times
+
+/// Makes "4m" and "Dec 29, 2026" of times such as "2026-12-29T14:32:00Z".
 public enum RelativeTime {
-    @inline(always)
-    private static func parseDigits(_ s: borrowing Span<UInt8>, _ offset: Int, _ len: Int) -> Int? {
-        guard offset &+ len <= s.count else { return nil }
-        var v = 0
-        for i in 0..<len {
-            let b = s[offset &+ i]
-            guard b >= 0x30 && b <= 0x39 else { return nil }
-            v = v &* 10 &+ Int(b &- 0x30)
+    private static func numbers(_ time: String) -> InlineArray<6, Int>? {
+        let bytes = time.utf8Span.span
+        guard bytes.count >= 19 else { return nil }
+        var all = InlineArray<6, Int>(repeating: 0)
+        let starts: InlineArray<6, Int> = [0, 5, 8, 11, 14, 17]
+        for k in 0..<6 {
+            for i in starts[k]..<starts[k] &+ (k == 0 ? 4 : 2) {
+                guard bytes[i] &- 0x30 < 10 else { return nil }
+                all[k] = all[k] &* 10 &+ Int(bytes[i] &- 0x30)
+            }
         }
-        return v
+        return 1...12 ~= all[1] ? all : nil
+    }
+    /// The days since 1970, by counting years from March, so that a leap day is the last one.
+    private static func days(_ year: Int, _ month: Int, _ day: Int) -> Int {
+        let y = month < 3 ? year - 1 : year, m = (month + 9) % 12
+        return 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 719_469
+    }
+    private static func name(_ month: Int) -> String {
+        let names: InlineArray<12, String> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        return names[month - 1]
     }
 
-    /// Converts a civil UTC date to days since 1970-01-01 (branchless Gregorian calendar algorithm).
-    @inline(always)
-    private static func daysFromCivil(year y0: Int, month m: Int, day d: Int) -> Int64 {
-        let y = Int64(m <= 2 ? y0 &- 1 : y0)
-        let era = (y >= 0 ? y : y &- 399) / 400
-        let yoe = y &- era &* 400
-        let doy = (153 &* Int64(m > 2 ? m &- 3 : m &+ 9) &+ 2) / 5 &+ Int64(d) &- 1
-        let doe = yoe &* 365 &+ yoe / 4 &- yoe / 100 &+ doy
-        return era &* 146097 &+ doe &- 719468
-    }
-
-    /// Formats an ISO-8601 UTC timestamp span relative to the current POSIX wall clock.
-    public static func format(iso8601 span: borrowing Span<UInt8>) -> String {
-        guard span.count >= 19,
-              let year = parseDigits(span, 0, 4),
-              let month = parseDigits(span, 5, 2),
-              let day = parseDigits(span, 8, 2),
-              let hour = parseDigits(span, 11, 2),
-              let minute = parseDigits(span, 14, 2),
-              let second = parseDigits(span, 17, 2)
-        else {
-            return ""
-        }
-        let days = daysFromCivil(year: year, month: month, day: day)
-        let epoch = days &* 86400 &+ Int64(hour &* 3600 &+ minute &* 60 &+ second)
-        let now = HTTPSClient.wallTimeSeconds()
-        let delta = now &- epoch
-        if delta < 45 { return "now" }
-        if delta < 3600 { return "\(delta / 60)m" }
-        if delta < 86400 { return "\(delta / 3600)h" }
-        if delta < 86400 * 30 { return "\(delta / 86400)d" }
-        return "\(delta / (86400 * 30))mo"
-    }
-
-    private static func monthName(_ m: Int) -> String {
-        switch m {
-        case 1: "Jan"
-        case 2: "Feb"
-        case 3: "Mar"
-        case 4: "Apr"
-        case 5: "May"
-        case 6: "Jun"
-        case 7: "Jul"
-        case 8: "Aug"
-        case 9: "Sep"
-        case 10: "Oct"
-        case 11: "Nov"
-        case 12: "Dec"
-        default: ""
+    /// How long ago a time is: "now", "4m", "2h", "3d", or the day if that is over a month ago.
+    public static func format(_ time: String, now: Int? = nil) -> String {
+        guard let t = numbers(time) else { return "" }
+        let ago = (now ?? Int(HTTPSClient.wallTimeSeconds())) - seconds(t)
+        return switch ago {
+        case ..<45: "now"
+        case ..<3600: "\(max(ago / 60, 1))m"
+        case ..<86_400: "\(ago / 3600)h"
+        case ..<(30 * 86_400): "\(ago / 86_400)d"
+        default: "\(name(t[1])) \(t[2])" + (ago < 300 * 86_400 ? "" : ", \(t[0])")
         }
     }
+    static func month(_ time: String) -> String? { numbers(time).map { "\(name($0[1])) \($0[0])" } }
+    private static func seconds(_ t: InlineArray<6, Int>) -> Int { days(t[0], t[1], t[2]) * 86_400 + t[3] * 3600 + t[4] * 60 + t[5] }
+    static func seconds(_ time: String) -> Int? { numbers(time).map { seconds($0) } }
 
-    /// Formats an ISO-8601 date as `"Joined Mar 2024"`.
-    public static func formatMonthYear(iso8601 span: borrowing Span<UInt8>) -> String {
-        guard span.count >= 7,
-              let year = parseDigits(span, 0, 4),
-              let month = parseDigits(span, 5, 2),
-              month >= 1 && month <= 12
-        else { return "" }
-        return "Joined \(monthName(month)) \(year)"
+    /// "0:14" or "1:02:03".
+    public static func clock(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0, seconds < 1e9 else { return "0:00" }
+        let s = Int(seconds.rounded())
+        return s < 3600 ? "\(s / 60):\(two(s % 60))" : "\(s / 3600):\(two(s / 60 % 60)):\(two(s % 60))"
     }
-
-    /// Formats an ISO-8601 UTC timestamp as `"Dec 29, 2026 · 14:32 UTC"`.
-    public static func formatFull(iso8601 span: borrowing Span<UInt8>) -> String {
-        guard span.count >= 16,
-              let year = parseDigits(span, 0, 4),
-              let month = parseDigits(span, 5, 2),
-              let day = parseDigits(span, 8, 2),
-              let hour = parseDigits(span, 11, 2),
-              let minute = parseDigits(span, 14, 2),
-              month >= 1 && month <= 12
-        else { return "" }
-        let hh = hour < 10 ? "0\(hour)" : "\(hour)"
-        let mm = minute < 10 ? "0\(minute)" : "\(minute)"
-        return "\(monthName(month)) \(day), \(year) · \(hh):\(mm) UTC"
-    }
+    private static func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
 }
-
 // MARK: - Display, Media & Theme Preferences
 
-/// How Masthain handles sensitive and general media attachments in feeds.
+/// Which pictures and films are seen at once.
 public enum MediaDisplayMode: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
     case hideSensitive = 0
     case alwaysShow = 1
@@ -779,7 +581,7 @@ public enum MediaDisplayMode: Int, CaseIterable, Hashable, Sendable, CustomStrin
     }
 }
 
-/// Visual spacing and media height density for timeline cards.
+/// How much room a post has.
 public enum StatusDisplayDensity: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
     case large = 0
     case medium = 1
@@ -826,7 +628,7 @@ public enum StatusDisplayDensity: Int, CaseIterable, Hashable, Sendable, CustomS
     }
 }
 
-/// Curated accent color themes applied live across Loom glass, links, and controls.
+/// The colours that the interface can have.
 public enum MasthainThemePreset: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
     case indigo = 0
     case iceBlue = 1
@@ -861,7 +663,7 @@ public enum MasthainThemePreset: Int, CaseIterable, Hashable, Sendable, CustomSt
     }
 }
 
-/// Segmented profile tabs matching Posts, Replies, and Media grid.
+/// What is seen of somebody.
 public enum ProfileTab: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
     case posts = 0
     case replies = 1
@@ -876,7 +678,7 @@ public enum ProfileTab: Int, CaseIterable, Hashable, Sendable, CustomStringConve
     }
 }
 
-/// Segmented filter tabs for the Notifications screen.
+/// Which notifications are seen.
 public enum NotificationFilter: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
     case all = 0
     case mentions = 1
@@ -905,7 +707,7 @@ public enum NotificationFilter: Int, CaseIterable, Hashable, Sendable, CustomStr
     }
 }
 
-/// Segmented tabs for the Explore discovery screen.
+/// What there is to find.
 public enum ExploreTab: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
     case posts = 0
     case hashtags = 1

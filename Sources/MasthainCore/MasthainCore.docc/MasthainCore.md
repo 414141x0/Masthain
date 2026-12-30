@@ -1,75 +1,38 @@
 # ``MasthainCore``
 
-A pure Embedded Swift Mastodon REST v1/v2 engine built with zero Apple frameworks and zero `unsafe` code.
+What a Mastodon server says, and how to ask it.
 
 ## Overview
 
-`MasthainCore` powers Masthain's networking, streaming JSON decoding, HTML-to-``RichText`` formatting, SIMD BlurHash progressive placeholders, multi-frame animated image decoding, disk media saving, content filtering, and fuzzy search using Swift 6.5's ownership, lifetime, span, and inline-storage primitives.
+```swift
+let client = MastodonClient(SessionCredentials(instance: "mastodon.social"))
+let page = try client.posts(.timeline(.trending))
+let older = try client.posts(.timeline(.trending), next: page.next)
+```
 
-Every hot path avoids heap copies and existential boxing:
-- Raw HTTPS responses flow directly over our pure Embedded Swift RFC 8446 ``TLS`` + ``CryptoCore`` stack (hardware DIT via `<timingsafe.h>`, NEON ChaCha20-Poly1305, 8-way stitched AES-GCM, 2-way NEON X25519, zero-mul Montgomery P-256, constant-time Ed25519/P-384, hybrid PQ `X25519MLKEM768`, full X.509 certificate chain verification, and `ByteCodecs` gzip decompression) with zero `/usr/bin/curl` and zero Apple networking frameworks.
-- ``MasthainJSON`` parses timelines, thread contexts, profiles, relationships, media durations/focal points, notifications, trends, OAuth 2.0 app/token payloads, and v2 search results over a borrowed `Span<UInt8>` using 16-byte NEON scans (``ByteCursor``).
-- ``HTMLToRichText`` streams `UTF8Span` directly into styled `Loom.RichText` with clickable hashtags, mentions, and links.
-- ``MediaImageDecoder`` decodes multi-frame animated GIF/WebP/APNG via `ImageCodecs.ImageFile` and high-resolution stills via multi-core `Loom.Photo.decoded`, while ``MediaFileSaver`` persists full-resolution media directly via `LoomSystem.Files`.
-- ``BlurHashSIMD`` decodes progressive image placeholders using 8-wide `SIMD8<Float>` straight into `MutableRawSpan` → `Bitmap` → GPU `Loom.Photo`, scaled across all CPU cores with `swift-parallel` (`decodeBatchParallel`), alongside concurrent multi-core media downloads (`MastodonClient.downloadMediaBatchParallel`).
+Everything waits for the answer, so call it from a task that isn't the interface's. What goes wrong is a ``MasthainError``, whose ``MasthainError/message`` is for people.
+
+A client asks over the net, always encrypted. In a test, give it a ``MastodonClient/Transport`` of your own.
 
 ## Topics
 
-### Essentials
-- <doc:Architecture>
+### Asking
 - ``MastodonClient``
-- ``MastodonTransport``
-- ``LiveHTTPTransport``
+- ``MastodonRequest``
 - ``SessionCredentials``
+- ``Feed``
+- ``Page``
+- ``MasthainError``
 
-### Domain Models & Preferences
+### Posts and people
 - ``MastodonStatus``
 - ``MastodonAccount``
-- ``AccountRelationship``
 - ``MastodonAttachment``
-- ``MastodonPoll``
-- ``MastodonCard``
-- ``StatusContext``
 - ``MastodonNotification``
-- ``TrendingTag``
-- ``SearchResults``
-- ``TimelineKind``
-- ``StatusVisibility``
-- ``RelativeTime``
-- ``MasthainThemePreset``
-- ``StatusDisplayDensity``
-- ``MediaDisplayMode``
-- ``ProfileTab``
-- ``NotificationFilter``
-- ``ExploreTab``
+- ``PostDraft``
+- ``StatusFilter``
 
-### Media, Parsing & Formatting
-- ``DecodedImageAsset``
-- ``MediaImageDecoder``
-- ``MediaFileSaver``
-- ``MasthainJSON``
-- ``JSONReader``
-- ``JSONSlice``
+### Text and pictures
 - ``HTMLToRichText``
-- ``HTTPCodec``
-- ``HTTPResponseView``
-- ``BlurHashSIMD``
-- ``OwnedBlurHashCache``
-
-### Filtering & Search
-- ``FuzzyMatcherSIMD``
-- ``StatusFilterEngine``
-- ``FilterRule``
-- ``FilterDecision``
-- ``CompiledFilterChain``
-- ``StatusPipeline``
-
-### Memory-Safe Embedded Primitives
-- ``SmallUTF8``
-- ``OwnedByteBuffer``
-- ``ByteCursor``
-- ``WireEncoder``
-- ``ScopedSocket``
-- ``OwnedSlot``
-- ``FetchOutcome``
-- ``MasthainError``
+- ``BlurHash``
+- ``RelativeTime``

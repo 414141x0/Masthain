@@ -1,28 +1,24 @@
-// ExploreAndNotificationsView.swift — Live Mastodon v2 Search with native SearchField,
-// segmented Trending Posts / Hashtags / News tabs, and categorized Notifications.
+// Finding people, posts and hashtags, and what others have done.
 
 import Loom
+import LoomMedia
 import LoomViews
 import MasthainCore
 import VectorSymbols
+import _Concurrency
 
-/// Explore screen providing live server search (`/api/v2/search`), trending posts, trending hashtags, and news.
+/// Searches, and shows what many talk about.
 struct ExploreScreenView: View {
     let store: MasthainStore
 
     var body: AnyView {
-        let exploreTabBinding = Binding<ExploreTab>(
-            get: { store.exploreTab },
-            set: { store.exploreTab = $0 }
-        )
-
         return AnyView(VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Text("Explore").font(.title).fontWeight(700)
                 Spacer()
                 Text(store.session.instance).font(.caption).secondary()
                 Button("Refresh", symbol: .refresh) {
-                    store.selectDestination(.explore)
+                    Task { await store.load(.timeline(.trending)); await store.loadExplore() }
                 }
                 .titles(false)
                 .buttonStyle(.borderless)
@@ -34,18 +30,16 @@ struct ExploreScreenView: View {
 
             ScrollView("Explore") {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Native Glass Search Bar with Enter-to-Search & Animated Clear
-                    HStack(spacing: 8) {
+                                        HStack(spacing: 8) {
                         HStack(spacing: 7) {
                             Image(.search).symbolStyle(.symbol(15))
                             TextField("Search people, #hashtags, or posts…", text: store.$searchQuery)
                                 .plain()
-                                .onSubmit { store.triggerSearch() }
+                                .onSubmit { Task { await store.search() } }
                                 .autocorrectionDisabled()
                             if !store.searchQuery.isEmpty {
                                 Button("Clear", symbol: .cross) {
-                                    store.searchQuery = ""
-                                    store.searchResults = SearchResults()
+                                    store.clearSearch()
                                 }
                                 .titles(false)
                                 .buttonStyle(.borderless)
@@ -56,30 +50,30 @@ struct ExploreScreenView: View {
                         .frame(minHeight: 32)
                         .glass(.hollow, radius: .control)
 
-                        Button(store.isSearching ? "Searching…" : "Search") {
-                            store.triggerSearch()
+                        Button("Search") {
+                            Task { await store.search() }
                         }
                         .buttonStyle(.prominent)
-                        .disabled(store.searchQuery.isEmpty || store.isSearching)
+                        .disabled(store.searchQuery.isEmpty)
                     }
 
-                    // Live Search Results (shown whenever search returned matches)
-                    if !store.searchResults.isEmpty {
+                                        if let results = store.searchResults {
+                        let found = results.value
                         HStack {
                             Text("Search Results").font(.heading)
                             Spacer()
                             Button("Clear Results") {
-                                store.searchQuery = ""
-                                store.searchResults = SearchResults()
+                                store.clearSearch()
                             }
                             .buttonStyle(.borderless)
                             .font(.caption)
                         }
 
-                        if !store.searchResults.accounts.isEmpty {
+                        if results.isLoading { ProgressView() } else if found.isEmpty { Text(results.problem.isEmpty ? "Nothing found." : results.problem).secondary() }
+                        if !found.accounts.isEmpty {
                             Text("People").font(.caption).fontWeight(650).secondary()
                             VStack(spacing: 8) {
-                                ForEach(store.searchResults.accounts.prefix(6)) { acct in
+                                ForEach(found.accounts.prefix(6)) { acct in
                                     Button(action: { store.openAccount(acct) }) {
                                         HStack(spacing: 10) {
                                             AvatarView(account: acct, store: store, size: 38)
@@ -101,43 +95,33 @@ struct ExploreScreenView: View {
                             }
                         }
 
-                        if !store.searchResults.hashtags.isEmpty {
+                        if !found.hashtags.isEmpty {
                             Text("Hashtags").font(.caption).fontWeight(650).secondary()
                             VStack(spacing: 6) {
-                                ForEach(store.searchResults.hashtags.prefix(6)) { tag in
+                                ForEach(found.hashtags.prefix(6)) { tag in
                                     hashtagRow(tag, rank: nil)
                                 }
                             }
                         }
 
-                        if !store.searchResults.statuses.isEmpty {
+                        if !found.statuses.isEmpty {
                             Text("Posts").font(.caption).fontWeight(650).secondary()
-                            ForEach(store.searchResults.statuses.prefix(10)) { st in
+                            ForEach(found.statuses.prefix(10)) { st in
                                 StatusCardView(status: st, store: store)
                             }
                         }
                     } else {
-                        // Segmented Explore Discovery Tabs
-                        Picker("Explore Section", selection: exploreTabBinding, options: ExploreTab.allCases)
+                                                Picker("Explore Section", selection: store.$exploreTab, options: ExploreTab.allCases)
 
                         switch store.exploreTab {
                         case .posts:
-                            if store.trendingStatuses.isEmpty {
-                                Text("Loading trending posts from \(store.session.instance)…")
-                                    .font(.caption)
-                                    .secondary()
-                                    .padding(12)
-                            } else {
-                                ForEach(store.trendingStatuses) { st in
-                                    StatusCardView(status: st, store: store)
-                                }
-                            }
+                            PostsView(feed: .timeline(.trending), empty: "Nothing is trending here now.", store: store)
 
                         case .hashtags:
                             let visibleTags = store.searchQuery.isEmpty
                                 ? store.trendingTags
                                 : store.trendingTags.filter {
-                                    FuzzyMatcherSIMD.match(pattern: store.searchQuery, text: $0.name).matched
+                                    containsASCIICaseInsensitive($0.name.utf8Span.span, store.searchQuery.utf8Span.span)
                                 }
                             if visibleTags.isEmpty {
                                 Text("No trending hashtags right now.")
@@ -160,7 +144,7 @@ struct ExploreScreenView: View {
                                     .padding(12)
                             } else {
                                 VStack(spacing: 12) {
-                                    ForEach(store.trendingLinks, id: \.url) { card in
+                                    ForEach(store.trendingLinks, id: { $0.url }) { card in
                                         LinkPreviewCardView(card: card, store: store)
                                     }
                                 }
@@ -204,24 +188,19 @@ struct ExploreScreenView: View {
     }
 }
 
-/// Notifications screen with segmented category filter Picker, clickable profiles, and inline media thumbnails.
+/// What others have done with somebody's posts.
 struct NotificationsScreenView: View {
     let store: MasthainStore
     @Environment({ $0.colorScheme }) private var colorScheme
 
     var body: AnyView {
-        let filterBinding = Binding<NotificationFilter>(
-            get: { store.notificationFilter },
-            set: { store.notificationFilter = $0 }
-        )
-
         return AnyView(VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Text("Notifications").font(.title).fontWeight(700)
                 Spacer()
                 if store.session.isSignedIn {
                     Button("Refresh", symbol: .refresh) {
-                        store.triggerRefreshNotifications()
+                        Task { await store.loadNotifications() }
                     }
                     .buttonStyle(.borderless)
                 }
@@ -246,11 +225,11 @@ struct NotificationsScreenView: View {
                         .padding(20)
                         .glass(radius: 14)
                     } else {
-                        Picker("Filter Notifications", selection: filterBinding, options: NotificationFilter.allCases)
+                        Picker("Filter Notifications", selection: store.$notificationFilter, options: NotificationFilter.allCases)
 
                         let items = store.filteredNotifications
                         if items.isEmpty {
-                            Text("No matching notifications.")
+                            Text(store.notifications.isLoading ? "Loading…" : store.notifications.problem.isEmpty ? "Nothing here yet." : store.notifications.problem)
                                 .font(.body)
                                 .secondary()
                                 .padding(20)
@@ -292,15 +271,15 @@ struct NotificationsScreenView: View {
                                             }
                                             Spacer()
                                             if let firstAtt = st.attachments.first,
-                                               let thumb = store.remotePhoto(for: firstAtt.displayImageURL)
-                                                ?? store.blurHashPhoto(for: firstAtt.blurHash.string, width: 24, height: 24)
+                                               let thumb = store.media.photo(firstAtt.displayImageURL)?.photo?.frames.first
+                                                ?? store.blurs[firstAtt.blurHash]
                                             {
                                                 Image(thumb, label: "Attachment preview")
                                                     .scaledToFill()
                                                     .frame(width: 56, height: 56)
                                                     .cornerRadius(8)
                                                     .onTapGesture {
-                                                        store.openLightbox(attachments: st.attachments, startIndex: 0)
+                                                        store.openLightbox(st.attachments)
                                                     }
                                             }
                                         }
@@ -326,6 +305,7 @@ struct NotificationsScreenView: View {
         case .favourite: .heartFilled
         case .follow, .followRequest: .person
         case .poll: .chart
+        case .status, .update, .quote: .compose
         }
     }
 
@@ -336,6 +316,7 @@ struct NotificationsScreenView: View {
         case .favourite: Color(0xFF9F0A)
         case .follow, .followRequest: store.accentColor
         case .poll: Color(0xBF5AF2)
+        case .status, .update, .quote: Color(0x8E8E93)
         }
     }
 }

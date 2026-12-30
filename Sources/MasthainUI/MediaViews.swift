@@ -1,50 +1,22 @@
-// MediaViews.swift — Smart aspect-ratio media grids, animated GIF/WebP playback, inline LoomMedia
-// video/GIFV/audio players, sensitive media guards with re-hide, and full-screen zoomable lightbox.
+// The pictures, films and sounds of posts.
 
 import Loom
 import LoomMedia
 import LoomViews
 import MasthainCore
 import VectorSymbols
+import _Concurrency
 
 // MARK: - Animated & Still Image Renderer
 
-/// Displays a ``DecodedImageAsset`` — rendering still photos directly with zero timer overhead,
-/// or stepping multi-frame GIF/WebP/APNG animations smoothly at each frame's embedded delay.
-struct DecodedAssetImageView: View {
-    let asset: DecodedImageAsset
-    let label: String
-    var scaledToFill: Bool = true
-    @State private var frameIndex: Int = 0
-
-    var body: some View {
-        let photo = asset.isAnimated ? asset.frame(at: frameIndex) : asset.firstFrame
-        let nextDelay: Double? = asset.isAnimated ? asset.delay(at: frameIndex) : nil
-
-        Group {
-            if scaledToFill {
-                Image(photo, label: label).scaledToFill()
-            } else {
-                Image(photo, label: label).scaledToFit()
-            }
-        }
-        .after(nextDelay, id: frameIndex) {
-            frameIndex = (frameIndex &+ 1) % max(asset.frameCount, 1)
-        }
-    }
-}
-
-// MARK: - Smart Timeline Media Gallery
-
-/// Adaptive editorial media gallery supporting 1–4+ attachments, true single-media aspect ratios,
-/// asymmetric 3-up grids, inline GIFV/video/audio playback via `LoomMedia`, and re-hidable sensitive guards.
+/// The pictures and films of a post, side by side, or a cover over them.
 struct SmartMediaGalleryView: View {
     let status: MastodonStatus
     let store: MasthainStore
 
     var body: AnyView {
         let items = status.attachments
-        let isHidden = store.shouldHideMedia(for: status)
+        let isHidden = store.hidesMedia(status)
         let canRehide = status.sensitive || store.mediaDisplayMode == .hideAll
 
         return AnyView(VStack(alignment: .leading, spacing: 6) {
@@ -121,7 +93,7 @@ struct SmartMediaGalleryView: View {
     }
 
     private var rehideButton: some View {
-        Button(action: { store.toggleMediaReveal(status.id) }) {
+        Button("Hide", action: { store.toggle(.media, status) }) {
             Image(.eyeOff)
                 .symbolStyle(.symbol(13).color(Color.white))
                 .padding(7)
@@ -142,7 +114,7 @@ struct SmartMediaGalleryView: View {
     private func sensitiveGuardView(items: [MastodonAttachment]) -> some View {
         let first = items.first
         let h: Float = first.map { min(computedSingleHeight(for: $0), 260) } ?? 200
-        let blur = first.flatMap { store.blurHashPhoto(for: $0.blurHash.string, width: 40, height: 28) }
+        let blur = first.flatMap { store.blurs[$0.blurHash] }
         let label = status.sensitive ? "Sensitive Media" : "Hidden Media"
 
         return ZStack {
@@ -169,7 +141,7 @@ struct SmartMediaGalleryView: View {
                         .foregroundStyle(Color.white.opacity(0.82))
                 }
                 Button("Show Media", symbol: .eye) {
-                    store.toggleMediaReveal(status.id)
+                    store.toggle(.media, status)
                 }
                 .buttonStyle(.prominent)
             }
@@ -181,8 +153,6 @@ struct SmartMediaGalleryView: View {
     }
 }
 
-// MARK: - Single Media Tile (Image, Animated GIF/WebP, Inline GIFV, Inline Video)
-
 struct MediaAttachmentTileView: View {
     let attachment: MastodonAttachment
     let allAttachments: [MastodonAttachment]
@@ -191,13 +161,13 @@ struct MediaAttachmentTileView: View {
     let store: MasthainStore
 
     var body: AnyView {
-        let playURL = attachment.playableURL
-        let player = attachment.isPlayableVideo ? store.videoPlayer(for: playURL) : nil
-        let isVideoLoading = attachment.isPlayableVideo && store.isVideoLoading(playURL)
-        let isVideoFailed = attachment.isPlayableVideo && store.isVideoFailed(playURL)
-        let imageAsset = store.remoteAsset(for: attachment.displayImageURL)
-        let blur = store.blurHashPhoto(for: attachment.blurHash.string, width: 40, height: 28)
-        let isImageFailed = !attachment.isPlayableVideo && store.isPhotoFailed(attachment.displayImageURL)
+        let playURL = attachment.fullResolutionURL
+        let player = attachment.isPlayableVideo ? store.media.clip(playURL)?.player : nil
+        let isVideoLoading = attachment.isPlayableVideo && store.media.clip(playURL)?.isLoading == true
+        let isVideoFailed = attachment.isPlayableVideo && store.media.clip(playURL)?.hasFailed == true
+        let imageAsset = store.media.photo(attachment.displayImageURL)?.photo
+        let blur = store.blurs[attachment.blurHash]
+        let isImageFailed = !attachment.isPlayableVideo && store.media.photo(attachment.displayImageURL)?.hasFailed == true
 
         return AnyView(ZStack {
             baseVisualLayer(player: player, imageAsset: imageAsset, blur: blur)
@@ -208,14 +178,9 @@ struct MediaAttachmentTileView: View {
         .border(Color(0x8E8E93).opacity(0.20), width: 1, radius: 12)
         .onAppear {
             if attachment.kind == .gifv && store.autoPlayGIFs {
-                store.requestVideoPlayer(url: attachment.playableURL, loops: true, autoPlay: true, muted: true)
+                store.play(attachment, isMuted: true)
             } else if attachment.kind == .video && store.autoPlayVideos {
-                store.requestVideoPlayer(
-                    url: attachment.playableURL,
-                    loops: false,
-                    autoPlay: true,
-                    muted: store.muteVideosByDefault
-                )
+                store.play(attachment, isMuted: store.muteVideosByDefault)
             }
         }
         .contextMenu {
@@ -223,38 +188,20 @@ struct MediaAttachmentTileView: View {
         })
     }
 
-    private func baseVisualLayer(player: Player?, imageAsset: DecodedImageAsset?, blur: Photo?) -> AnyView {
-        if let player, player.status == .ready {
-            return AnyView(VideoPlayer(player, label: attachment.altText.isEmpty ? "Video" : attachment.altText)
-                .scaledToFill()
-                .controls(false)
-                .ignoresKeys(true)
-                .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
-                .cornerRadius(12)
-                .onTapGesture {
-                    store.openLightbox(attachments: allAttachments, startIndex: index)
-                })
-        } else if let imageAsset {
-            return AnyView(DecodedAssetImageView(
-                asset: imageAsset,
-                label: attachment.altText.isEmpty ? "Media attachment" : attachment.altText,
-                scaledToFill: true
-            )
+    /// What is seen of it now: the film, the picture, its colours, or only a place for it. A press opens or plays it.
+    private func baseVisualLayer(player: Player?, imageAsset: MovingPhoto?, blur: Photo?) -> some View {
+        let isPlayer = player?.status == .ready, label = attachment.altText.isEmpty ? (attachment.isPlayableVideo ? "Video" : "Picture") : attachment.altText
+        return Button(label, action: { if isPlayer || !attachment.isPlayableVideo { store.openLightbox(allAttachments, at: index) } else { startInlineVideo() } }) {
+            Group {
+                if let player, isPlayer { VideoPlayer(player, label: label).scaledToFill().controls(false).ignoresKeys(true) }
+                else if let imageAsset { MovingImage(imageAsset, label: label) }
+                else if let blur { Image(blur, label: label).scaledToFill() }
+                else { Color(0x2C2C2E).opacity(0.32) }
+            }
             .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
             .cornerRadius(12)
-            .onTapGesture { handlePrimaryTap() })
-        } else if let blur {
-            return AnyView(Image(blur, label: "Loading media")
-                .scaledToFill()
-                .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
-                .cornerRadius(12)
-                .onTapGesture { handlePrimaryTap() })
-        } else {
-            return AnyView(RoundedRectangle(cornerRadius: 12)
-                .fill(Color(0x2C2C2E).opacity(0.32))
-                .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
-                .onTapGesture { handlePrimaryTap() })
         }
+        .buttonStyle(.bare)
     }
 
     private func centerOverlayLayer(player: Player?, isVideoLoading: Bool, isVideoFailed: Bool, isImageFailed: Bool) -> AnyView {
@@ -271,7 +218,7 @@ struct MediaAttachmentTileView: View {
                 .padding(.vertical, 9)
                 .background(Color.black.opacity(0.72), radius: 20))
             } else if isVideoFailed {
-                return AnyView(Button(action: { startInlineVideo() }) {
+                return AnyView(Button("Try again", action: { startInlineVideo() }) {
                     Label("Retry Video", symbol: .refresh)
                         .font(.caption)
                         .foregroundStyle(Color.white)
@@ -281,7 +228,7 @@ struct MediaAttachmentTileView: View {
                 }
                 .buttonStyle(.bare))
             } else if player == nil || player?.status != .ready || player?.isPlaying == false {
-                return AnyView(Button(action: { startInlineVideo() }) {
+                return AnyView(Button("Play", action: { startInlineVideo() }) {
                     Image(.playFilled)
                         .symbolStyle(.symbol(24).color(Color.white))
                         .frame(width: 52, height: 52)
@@ -292,7 +239,7 @@ struct MediaAttachmentTileView: View {
                 .help(attachment.kind == .gifv ? "Play GIF" : "Play Video"))
             }
         } else if isImageFailed {
-            return AnyView(Button(action: { store.retryRemotePhoto(url: attachment.displayImageURL) }) {
+            return AnyView(Button("Try again", action: { if let p = store.media.photo(attachment.displayImageURL) { store.media.retry(p) } }) {
                 Label("Tap to Retry", symbol: .refresh)
                     .font(.caption)
                     .foregroundStyle(Color.white)
@@ -305,7 +252,7 @@ struct MediaAttachmentTileView: View {
         return AnyView(EmptyView())
     }
 
-    private func bottomHUDLayer(player: Player?, imageAsset: DecodedImageAsset?) -> AnyView {
+    private func bottomHUDLayer(player: Player?, imageAsset: MovingPhoto?) -> AnyView {
         AnyView(VStack {
             Spacer()
             HStack(spacing: 6) {
@@ -314,12 +261,12 @@ struct MediaAttachmentTileView: View {
                 } else if attachment.kind == .video {
                     let dur = attachment.formattedDuration
                     mediaPill(dur.isEmpty ? "VIDEO" : "VIDEO · \(dur)")
-                } else if imageAsset?.isAnimated == true {
+                } else if imageAsset?.isMoving == true {
                     mediaPill("ANIMATED")
                 }
 
                 if let player, player.status == .ready {
-                    Button(action: { player.toggle() }) {
+                    Button(player.isPlaying ? "Pause" : "Play", action: { player.toggle() }) {
                         Image(player.isPlaying ? .pause : .playFilled)
                             .symbolStyle(.symbol(12).color(Color.white))
                             .padding(6)
@@ -329,7 +276,7 @@ struct MediaAttachmentTileView: View {
                     .help(player.isPlaying ? "Pause" : "Play")
 
                     if attachment.kind == .video {
-                        Button(action: { player.setMuted(!player.isMuted) }) {
+                        Button(player.isMuted ? "Unmute" : "Mute", action: { player.setMuted(!player.isMuted) }) {
                             Image(player.isMuted ? .speakerOff : .speaker)
                                 .symbolStyle(.symbol(12).color(Color.white))
                                 .padding(6)
@@ -343,7 +290,7 @@ struct MediaAttachmentTileView: View {
                 Spacer()
 
                 if store.showAltBadges && !attachment.altText.isEmpty {
-                    Button(action: { store.activeAltText = attachment.altText }) {
+                    Button("Description", action: { store.activeAltText = attachment.altText }) {
                         mediaPill("ALT")
                     }
                     .buttonStyle(.bare)
@@ -351,7 +298,7 @@ struct MediaAttachmentTileView: View {
                 }
 
                 if attachment.isPlayableVideo {
-                    Button(action: { store.openLightbox(attachments: allAttachments, startIndex: index) }) {
+                    Button("Open Full Screen", action: { store.openLightbox(allAttachments, at: index) }) {
                         Image(.expand)
                             .symbolStyle(.symbol(12).color(Color.white))
                             .padding(6)
@@ -368,20 +315,20 @@ struct MediaAttachmentTileView: View {
     private var tileContextMenuItems: AnyView {
         AnyView(Group {
             Button("Open Full Screen", symbol: .expand) {
-                store.openLightbox(attachments: allAttachments, startIndex: index)
+                store.openLightbox(allAttachments, at: index)
             }
             if attachment.isPlayableVideo {
                 Button("Play Inline", symbol: .playFilled) { startInlineVideo() }
             }
             Button("Save to Downloads", symbol: .download) {
-                store.saveAttachmentToDownloads(attachment)
+                Task { await store.save(attachment) }
             }
             if !attachment.fullResolutionURL.isEmpty {
                 Button("Copy Media Link", symbol: .link) {
-                    store.copyToClipboard(attachment.fullResolutionURL, feedback: "Copied media link")
+                    store.copy(attachment.fullResolutionURL, "Copied media link")
                 }
                 Button("Open in Browser", symbol: .arrowOut) {
-                    store.openExternalURL(attachment.fullResolutionURL)
+                    store.openInBrowser(attachment.fullResolutionURL)
                 }
             }
             if !attachment.altText.isEmpty {
@@ -392,31 +339,9 @@ struct MediaAttachmentTileView: View {
         })
     }
 
-    private func handlePrimaryTap() {
-        if attachment.isPlayableVideo {
-            startInlineVideo()
-        } else {
-            store.openLightbox(attachments: allAttachments, startIndex: index)
-        }
-    }
-
     private func startInlineVideo() {
-        let playURL = attachment.playableURL
-        guard !playURL.isEmpty else {
-            store.openLightbox(attachments: allAttachments, startIndex: index)
-            return
-        }
-        if let existing = store.videoPlayer(for: playURL) {
-            existing.toggle()
-        } else {
-            let isGif = attachment.kind == .gifv
-            store.requestVideoPlayer(
-                url: playURL,
-                loops: isGif,
-                autoPlay: true,
-                muted: isGif ? true : store.muteVideosByDefault
-            )
-        }
+        if let p = store.media.clip(attachment.fullResolutionURL)?.ready, p.isPlaying { return p.pause() }
+        store.play(attachment, isMuted: attachment.kind == .gifv || store.muteVideosByDefault)
     }
 
     private func mediaPill(_ label: String) -> some View {
@@ -430,17 +355,15 @@ struct MediaAttachmentTileView: View {
     }
 }
 
-// MARK: - Inline Audio Player Card (Powered by LoomMedia.Player + swift-media Sound)
-
 struct InlineAudioPlayerCard: View {
     let attachment: MastodonAttachment
     let store: MasthainStore
 
     var body: AnyView {
-        let url = attachment.playableURL
-        let player = store.videoPlayer(for: url)
-        let isLoading = store.isVideoLoading(url)
-        let poster = store.remotePhoto(for: attachment.previewURL)
+        let url = attachment.fullResolutionURL
+        let player = store.media.clip(url)?.player
+        let isLoading = store.media.clip(url)?.isLoading == true
+        let poster = store.media.photo(attachment.previewURL)?.photo?.frames.first
 
         return AnyView(HStack(spacing: 12) {
             ZStack {
@@ -474,16 +397,15 @@ struct InlineAudioPlayerCard: View {
 
                 if let player, player.status == .ready {
                     HStack(spacing: 10) {
-                        Button(action: {
-                            if !player.isPlaying { store.pauseAllVideos(exceptURL: url) }
-                            player.toggle()
+                        Button(player.isPlaying ? "Pause" : "Play", action: {
+                            if player.isPlaying { player.pause() } else { store.play(attachment, isMuted: player.isMuted) }
                         }) {
                             Image(player.isPlaying ? .pause : .playFilled)
                                 .symbolStyle(.symbol(16).color(store.accentColor))
                         }
                         .buttonStyle(.borderless)
 
-                        Text(formatClock(player.time))
+                        Text(RelativeTime.clock(player.time))
                             .font(.caption)
                             .monospacedDigit()
                             .secondary()
@@ -494,12 +416,12 @@ struct InlineAudioPlayerCard: View {
                             in: 0...max(player.duration, 0.01)
                         )
 
-                        Text(formatClock(player.duration))
+                        Text(RelativeTime.clock(player.duration))
                             .font(.caption)
                             .monospacedDigit()
                             .secondary()
 
-                        Button(action: { player.setMuted(!player.isMuted) }) {
+                        Button(player.isMuted ? "Unmute" : "Mute", action: { player.setMuted(!player.isMuted) }) {
                             Image(player.isMuted ? .speakerOff : .speaker)
                                 .symbolStyle(.symbol(14))
                         }
@@ -513,13 +435,12 @@ struct InlineAudioPlayerCard: View {
                 } else {
                     HStack(spacing: 10) {
                         Button("Play Audio", symbol: .playFilled) {
-                            store.pauseAllVideos(exceptURL: url)
-                            store.requestVideoPlayer(url: url, loops: false, autoPlay: true, muted: false)
+                            store.play(attachment, isMuted: false)
                         }
                         .buttonStyle(.prominent)
 
                         Button("Save", symbol: .download) {
-                            store.saveAttachmentToDownloads(attachment)
+                            Task { await store.save(attachment) }
                         }
                         .buttonStyle(.borderless)
                         .font(.caption)
@@ -531,16 +452,7 @@ struct InlineAudioPlayerCard: View {
         .glass(radius: 14)
         .border(Color(0x8E8E93).opacity(0.22), width: 1, radius: 14))
     }
-
-    private func formatClock(_ seconds: Double) -> String {
-        let s = max(Int(seconds), 0)
-        let m = s / 60
-        let rem = s % 60
-        return "\(m):\(rem < 10 ? "0\(rem)" : "\(rem)")"
-    }
 }
-
-// MARK: - Full-Screen Media Lightbox (Carousel, Zoom/Pan, Cinema VideoPlayer, ALT Drawer, Save)
 
 struct MediaLightboxOverlay: View {
     let store: MasthainStore
@@ -556,14 +468,9 @@ struct MediaLightboxOverlay: View {
         let indexBinding = Binding<Int>(
             get: { store.lightboxIndex },
             set: { next in
-                let clamped = min(max(next, 0), max(items.count - 1, 0))
-                if clamped != store.lightboxIndex {
-                    store.lightboxIndex = clamped
-                    zoomScale = 1.0
-                    committedPan = .zero
-                    dragDelta = .zero
-                    store.prepareLightboxItem(at: clamped)
-                }
+                if next == store.lightboxIndex { return }
+                zoomScale = 1; committedPan = .zero; dragDelta = .zero
+                store.showInLightbox(next)
             }
         )
 
@@ -653,11 +560,11 @@ struct MediaLightboxOverlay: View {
 
     private func lightboxSlide(for att: MastodonAttachment) -> AnyView {
         if att.isPlayableVideo || att.isAudio {
-            let playURL = att.playableURL
-            let player = store.videoPlayer(for: playURL)
-            let isLoading = store.isVideoLoading(playURL)
-            let isFailed = store.isVideoFailed(playURL)
-            let poster = store.remotePhoto(for: att.displayImageURL) ?? store.blurHashPhoto(for: att.blurHash.string, width: 40, height: 28)
+            let playURL = att.fullResolutionURL
+            let player = store.media.clip(playURL)?.player
+            let isLoading = store.media.clip(playURL)?.isLoading == true
+            let isFailed = store.media.clip(playURL)?.hasFailed == true
+            let poster = store.media.photo(att.displayImageURL)?.photo?.frames.first ?? store.blurs[att.blurHash]
 
             return AnyView(ZStack {
                 if let player, player.status == .ready {
@@ -671,7 +578,7 @@ struct MediaLightboxOverlay: View {
                     if isLoading {
                         VStack(spacing: 10) {
                             ProgressView()
-                            Text("Downloading media over TLS 1.3…")
+                            Text("Loading…")
                                 .font(.caption)
                                 .foregroundStyle(Color.white)
                         }
@@ -680,16 +587,16 @@ struct MediaLightboxOverlay: View {
                     } else if isFailed {
                         VStack(spacing: 10) {
                             Image(.warning).symbolStyle(.symbol(24)).foregroundStyle(Color(0xFF9F0A))
-                            Text("Could not decode media stream")
+                            Text("This can't be played.")
                                 .font(.body)
                                 .foregroundStyle(Color.white)
                             HStack(spacing: 10) {
                                 Button("Retry", symbol: .refresh) {
-                                    store.requestVideoPlayer(url: playURL, loops: att.kind == .gifv, autoPlay: true, muted: att.kind == .gifv)
+                                    store.play(att, isMuted: att.kind == .gifv)
                                 }
                                 .buttonStyle(.prominent)
                                 Button("Open in Browser", symbol: .arrowOut) {
-                                    store.openExternalURL(att.fullResolutionURL)
+                                    store.openInBrowser(att.fullResolutionURL)
                                 }
                             }
                         }
@@ -697,7 +604,7 @@ struct MediaLightboxOverlay: View {
                         .glass(.floating, radius: 16)
                     } else {
                         Button("Play Media", symbol: .playFilled) {
-                            store.requestVideoPlayer(url: playURL, loops: att.kind == .gifv, autoPlay: true, muted: att.kind == .gifv)
+                            store.play(att, isMuted: att.kind == .gifv)
                         }
                         .buttonStyle(.prominent)
                     }
@@ -705,17 +612,17 @@ struct MediaLightboxOverlay: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity))
         } else {
-            let fullAsset = store.remoteAsset(for: att.fullResolutionURL)
-            let previewAsset = store.remoteAsset(for: att.displayImageURL)
-            let blur = store.blurHashPhoto(for: att.blurHash.string, width: 48, height: 32)
+            let fullAsset = store.media.photo(att.fullResolutionURL)?.photo
+            let previewAsset = store.media.photo(att.displayImageURL)?.photo
+            let blur = store.blurs[att.blurHash]
             let activePan = committedPan + dragDelta
 
             return AnyView(ZStack {
                 if let asset = fullAsset ?? previewAsset {
-                    DecodedAssetImageView(
-                        asset: asset,
+                    MovingImage(
+                        asset,
                         label: att.altText.isEmpty ? "Full screen photo" : att.altText,
-                        scaledToFill: false
+                        fills: false
                     )
                     .scaleEffect(zoomScale)
                     .offset(activePan)
@@ -753,7 +660,7 @@ struct MediaLightboxOverlay: View {
     }
 
     private func topBar(current: MastodonAttachment, index: Int, total: Int, isImage: Bool) -> AnyView {
-        let hasFullRes = isImage && store.remoteAsset(for: current.fullResolutionURL) != nil
+        let hasFullRes = isImage && store.media.photo(current.fullResolutionURL)?.photo != nil
 
         return AnyView(HStack(spacing: 10) {
             // Left metadata pills
@@ -834,7 +741,7 @@ struct MediaLightboxOverlay: View {
                 }
 
                 Button("Save", symbol: .download) {
-                    store.saveAttachmentToDownloads(current)
+                    Task { await store.save(current) }
                 }
                 .titles(false)
                 .buttonStyle(.borderless)
@@ -842,14 +749,14 @@ struct MediaLightboxOverlay: View {
 
                 if !current.fullResolutionURL.isEmpty {
                     Button("Copy Link", symbol: .link) {
-                        store.copyToClipboard(current.fullResolutionURL, feedback: "Copied media link")
+                        store.copy(current.fullResolutionURL, "Copied media link")
                     }
                     .titles(false)
                     .buttonStyle(.borderless)
                     .help("Copy Media Link")
 
                     Button("Open in Browser", symbol: .arrowOut) {
-                        store.openExternalURL(current.fullResolutionURL)
+                        store.openInBrowser(current.fullResolutionURL)
                     }
                     .titles(false)
                     .buttonStyle(.borderless)
@@ -886,7 +793,7 @@ struct MediaLightboxOverlay: View {
             }
             Spacer()
             Button("Copy", symbol: .copy) {
-                store.copyToClipboard(text, feedback: "Copied alt text")
+                store.copy(text, "Copied alt text")
             }
             .buttonStyle(.borderless)
             .font(.caption)
