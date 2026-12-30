@@ -80,6 +80,8 @@ build_target() {
         -enable-upcoming-feature InternalImportsByDefault
         -enable-upcoming-feature NonisolatedNonsendingByDefault
         -I "$out"
+        -I "$out/cexecutors"
+        -I "$ws/swift-sync/Sources/CSync/include"
         -I "$ws/swift-simd/Sources/CMatrix"
         -I "$ws/swift-parallel/Sources/CParallel"
         -I "$ws/swift-cryptography/Sources/CTimingSafe/include"
@@ -89,7 +91,7 @@ build_target() {
 
     print "=== Building MasthainCore ($target_os Embedded Swift) ==="
     local newest_core=("$root"/Sources/MasthainCore/*.swift(om[1]))
-    if [[ ! -f "$out/MasthainCore.o" || "$newest_core" -nt "$out/MasthainCore.o" || "$out/TLS.o" -nt "$out/MasthainCore.o" ]]; then
+    if [[ ! -f "$out/MasthainCore.o" || "$newest_core" -nt "$out/MasthainCore.o" || "$out/TLS.o" -nt "$out/MasthainCore.o" || "$out/Loom.o" -nt "$out/MasthainCore.o" ]]; then
         "$swiftc" "${flags[@]}" -parse-as-library \
             -module-name MasthainCore \
             -emit-module -emit-module-path "$out/MasthainCore.swiftmodule" \
@@ -100,7 +102,7 @@ build_target() {
 
     print "=== Building MasthainUI ($target_os Embedded Swift) ==="
     local newest_ui=("$root"/Sources/MasthainUI/*.swift(om[1]))
-    if [[ ! -f "$out/MasthainUI.o" || "$newest_ui" -nt "$out/MasthainUI.o" || "$out/MasthainCore.o" -nt "$out/MasthainUI.o" ]]; then
+    if [[ ! -f "$out/MasthainUI.o" || "$newest_ui" -nt "$out/MasthainUI.o" || "$out/MasthainCore.o" -nt "$out/MasthainUI.o" || "$out/LoomMedia.o" -nt "$out/MasthainUI.o" || "$out/Loom.o" -nt "$out/MasthainUI.o" ]]; then
         "$swiftc" "${flags[@]}" -Osize -default-isolation MainActor -parse-as-library \
             -module-name MasthainUI \
             -emit-module -emit-module-path "$out/MasthainUI.swiftmodule" \
@@ -123,7 +125,7 @@ if [[ "$mode" == "macos" || "$mode" == "all" ]]; then
             -enable-experimental-feature Embedded -enable-experimental-feature Lifetimes -enable-experimental-feature SafeInteropWrappers \
             -strict-memory-safety -warnings-as-errors -Wwarning EmbeddedRestrictions -Xfrontend -sil-verify-none -default-isolation MainActor \
             -enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature NonisolatedNonsendingByDefault \
-            -I "$out" -I "$ws/swift-simd/Sources/CMatrix" -I "$ws/swift-parallel/Sources/CParallel" -I "$ws/swift-cryptography/Sources/CTimingSafe/include" -I "$ws/swift-tls/Sources/CTLSNet/include" -I "$ws/loom/Sources/CLoomSystem/include" \
+            -I "$out" -I "$out/cexecutors" -I "$ws/swift-sync/Sources/CSync/include" -I "$ws/swift-simd/Sources/CMatrix" -I "$ws/swift-parallel/Sources/CParallel" -I "$ws/swift-cryptography/Sources/CTimingSafe/include" -I "$ws/swift-tls/Sources/CTLSNet/include" -I "$ws/loom/Sources/CLoomSystem/include" \
             -parse-as-library -module-name MasthainEmbeddedMain \
             -emit-object -o "$out/MasthainEmbeddedMain.o" \
             "$root/Sources/MasthainEmbeddedMain/Main.swift"
@@ -132,8 +134,6 @@ if [[ "$mode" == "macos" || "$mode" == "all" ]]; then
         -target arm64-apple-macos27.0 -isysroot "$sdk" -fuse-ld="$ld" \
         "$out"/*.o \
         "$TC/lib/swift/embedded/arm64-apple-macos/libswift_Concurrency.a" \
-        "$TC/lib/swift/embedded/arm64-apple-macos/libswift_ConcurrencyDefaultExecutor.a" \
-        "$TC/lib/swift/embedded/arm64-apple-macos/libswiftEmbeddedPlatformMultiThreadedDarwin.a" \
         "$TC/lib/swift/embedded/arm64-apple-macos/libswiftUnicodeDataTables.a" \
         -Wl,-dead_strip -Wl,-dead_strip_dylibs -Wl,-x -Wl,-no_exported_symbols \
         -lc++ \

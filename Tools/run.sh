@@ -16,7 +16,7 @@ out="$root/.build/app-release"
 mkdir -p "$out/cloomkit"
 
 # Reuse pre-built identical upstream release objects via APFS hardlinks when available
-peer="$ws/LinearLab/.build/app-release"
+peer=""
 if [[ -d "$peer" ]]; then
     for f in "$peer"/*; do
         base=$(basename "$f")
@@ -45,6 +45,28 @@ if [[ ! -f "$out/CLoomKit.o" || "$ws/loom/Sources/CLoomKit/kit.m" -nt "$out/CLoo
         -c "$ws/loom/Sources/CLoomKit/kit.m" -o "$out/CLoomKit.o"
 fi
 
+if [[ ! -f "$out/CSync.o" || "$ws/swift-sync/Sources/CSync/csync.c" -nt "$out/CSync.o" || "$ws/swift-sync/Sources/CSync/include/csync.h" -nt "$out/CSync.o" ]]; then
+    "$clang" -target arm64-apple-macos27.0 -isysroot "$sdk" -O2 \
+        -fbounds-safety -Wlifetime-safety -Wfunction-effects -ftrivial-auto-var-init=zero -Wall -Wextra -Werror \
+        -I "$ws/swift-sync/Sources/CSync/include" \
+        -c "$ws/swift-sync/Sources/CSync/csync.c" -o "$out/CSync.o"
+fi
+
+mkdir -p "$out/cexecutors"
+cp "$ws/swift-executors/Sources/CExecutors/include/cexecutors.h" "$out/cexecutors/cexecutors.h"
+cat << 'EOF' > "$out/cexecutors/module.modulemap"
+module CExecutors {
+    header "cexecutors.h"
+    export *
+}
+EOF
+for f in platform runtime; do
+    if [[ ! -f "$out/CExecutors_$f.o" || "$ws/swift-executors/Sources/CExecutors/$f.c" -nt "$out/CExecutors_$f.o" || "$ws/swift-executors/Sources/CExecutors/include/cexecutors.h" -nt "$out/CExecutors_$f.o" ]]; then
+        "$clang" -target arm64-apple-macos27.0 -isysroot "$sdk" -O2 -I "$out/cexecutors" \
+            -c "$ws/swift-executors/Sources/CExecutors/$f.c" -o "$out/CExecutors_$f.o"
+    fi
+done
+
 flags=(
     -target arm64-apple-macos27.0
     -sdk "$sdk"
@@ -55,6 +77,8 @@ flags=(
     -strict-memory-safety
     -I "$out"
     -I "$out/cloomkit"
+    -I "$out/cexecutors"
+    -I "$ws/swift-sync/Sources/CSync/include"
     -I "$ws/swift-simd/Sources/CMatrix"
     -I "$ws/swift-parallel/Sources/CParallel"
     -I "$ws/swift-cryptography/Sources/CTimingSafe/include"
@@ -64,6 +88,8 @@ flags=(
 )
 
 packages=(
+    "swift-sync:Sync"
+    "swift-executors:Executors"
     "swift-simd:SIMDKit"
     "swift-simd:MatrixKit"
     "swift-parallel:Parallel"
@@ -116,7 +142,9 @@ for entry in "${packages[@]}"; do
         continue
     fi
     extra=(-package-name "${pkg//-/_}")
-    if [[ "$m" == "NetTypes" || "$m" == "ASN1" || "$m" == "CryptoCore" || "$m" == "CryptoX509" || "$m" == "TLSTypes" || "$m" == "TLSCore" || "$m" == "TLS" ]]; then
+    if [[ "$m" == "Sync" ]]; then
+        extra+=(-enable-experimental-feature RawLayout -enable-experimental-feature StaticExclusiveOnly -enable-experimental-feature BuiltinModule -enable-experimental-feature Extern -enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature NonisolatedNonsendingByDefault)
+    elif [[ "$m" == "Executors" || "$m" == "NetTypes" || "$m" == "ASN1" || "$m" == "CryptoCore" || "$m" == "CryptoX509" || "$m" == "TLSTypes" || "$m" == "TLSCore" || "$m" == "TLS" ]]; then
         extra+=(-enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature NonisolatedNonsendingByDefault)
     fi
     case "$m" in
@@ -156,7 +184,7 @@ app_flags=(
 )
 
 newest_core=("$root"/Sources/MasthainCore/*.swift(om[1]))
-if [[ ! -f "$out/MasthainCore.o" || "$newest_core" -nt "$out/MasthainCore.o" || "$out/TLS.o" -nt "$out/MasthainCore.o" ]]; then
+if [[ ! -f "$out/MasthainCore.o" || "$newest_core" -nt "$out/MasthainCore.o" || "$out/TLS.o" -nt "$out/MasthainCore.o" || "$out/Loom.o" -nt "$out/MasthainCore.o" ]]; then
     "$swiftc" "${app_flags[@]}" -parse-as-library \
         -module-name MasthainCore -emit-module -emit-module-path "$out/MasthainCore.swiftmodule" \
         -emit-object -o "$out/MasthainCore.o" "$root"/Sources/MasthainCore/*.swift
@@ -164,7 +192,7 @@ if [[ ! -f "$out/MasthainCore.o" || "$newest_core" -nt "$out/MasthainCore.o" || 
 fi
 
 newest_ui=("$root"/Sources/MasthainUI/*.swift(om[1]))
-if [[ ! -f "$out/MasthainUI.o" || "$newest_ui" -nt "$out/MasthainUI.o" || "$out/MasthainCore.o" -nt "$out/MasthainUI.o" ]]; then
+if [[ ! -f "$out/MasthainUI.o" || "$newest_ui" -nt "$out/MasthainUI.o" || "$out/MasthainCore.o" -nt "$out/MasthainUI.o" || "$out/LoomMedia.o" -nt "$out/MasthainUI.o" || "$out/Loom.o" -nt "$out/MasthainUI.o" ]]; then
     "$swiftc" "${app_flags[@]}" -default-isolation MainActor -parse-as-library \
         -module-name MasthainUI -emit-module -emit-module-path "$out/MasthainUI.swiftmodule" \
         -emit-object -o "$out/MasthainUI.o" "$root"/Sources/MasthainUI/*.swift

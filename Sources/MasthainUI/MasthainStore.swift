@@ -1,8 +1,10 @@
 // MasthainStore.swift — Reactive @Shared Mastodon application store with live async networking,
-// background multi-core image decoding (Photo.decoded), and BlurHash placeholder caching.
+// multi-core image/GIF/WebP decoding, LoomMedia video/audio playback, full-screen lightbox,
+// account relationships, live themes, and floating glass toast feedback.
 
 public import Loom
 import LoomFlow
+public import LoomMedia
 import LoomSystem
 public import LoomViews
 public import MasthainCore
@@ -66,7 +68,7 @@ public let featuredInstances: [String] = [
 ]
 
 /// Main-actor reactive store managing live Mastodon sessions, timelines, search, threads, profiles,
-/// and progressive BlurHash-to-real-photo image loading.
+/// multi-frame animated images, `LoomMedia` video/audio players, full-screen lightbox, and themes.
 public final class MasthainStore {
     // MARK: Navigation & Session State
     @Shared public var destination: MasthainDestination? = .local
@@ -78,37 +80,65 @@ public final class MasthainStore {
     // MARK: Live Feed & Explore Data
     @Shared public var statuses: [MastodonStatus] = []
     @Shared public var localBookmarks: [MastodonStatus] = []
+    @Shared public var trendingStatuses: [MastodonStatus] = []
     @Shared public var trendingTags: [TrendingTag] = []
     @Shared public var trendingLinks: [MastodonCard] = []
     @Shared public var notifications: [MastodonNotification] = []
+    @Shared public var exploreTab: ExploreTab = .posts
+    @Shared public var notificationFilter: NotificationFilter = .all
 
     // MARK: Thread & Author Profile Cache
     @Shared public var threadContext: StatusContext = StatusContext()
     @Shared public var threadLoading: Bool = false
+    @Shared public var profileAccountID: String = ""
+    @Shared public var profileTab: ProfileTab = .posts
     @Shared public var profileStatuses: [MastodonStatus] = []
+    @Shared public var profileMediaStatuses: [MastodonStatus] = []
     @Shared public var profileLoading: Bool = false
+    @Shared public var profileMediaLoading: Bool = false
+    @Shared public var relationships: [String: AccountRelationship] = [:]
 
     // MARK: Live Search
     @Shared public var searchQuery: String = ""
     @Shared public var searchResults: SearchResults = SearchResults()
     @Shared public var isSearching: Bool = false
 
-    // MARK: Loading, Feedback & Sheets
+    // MARK: Loading, Feedback, Toasts & Sheets
     @Shared public var isLoadingFeed: Bool = false
     @Shared public var isLoadingMore: Bool = false
     @Shared public var statusMessage: String = ""
     @Shared public var showComposeSheet: Bool = false
     @Shared public var composeReplyTarget: MastodonStatus? = nil
+    @Shared public var composePrefillText: String = ""
     @Shared public var showAccountSheet: Bool = false
     @Shared public var showFiltersSheet: Bool = false
+    @Shared public var showSettingsSheet: Bool = false
     @Shared public var authFeedback: String = ""
     @Shared public var isVerifyingAuth: Bool = false
+    @Shared public var toasts: [Toast] = []
 
-    // MARK: Filters & Media Caches
+    // MARK: Theme, Density & Media Playback Preferences
+    @Shared public var themePreset: MasthainThemePreset = .indigo
+    @Shared public var displayDensity: StatusDisplayDensity = .large
+    @Shared public var mediaDisplayMode: MediaDisplayMode = .hideSensitive
+    @Shared public var autoPlayGIFs: Bool = true
+    @Shared public var autoPlayVideos: Bool = false
+    @Shared public var muteVideosByDefault: Bool = true
+    @Shared public var showAltBadges: Bool = true
+
+    // MARK: Full-Screen Media Lightbox
+    @Shared public var lightboxAttachments: [MastodonAttachment] = []
+    @Shared public var lightboxIndex: Int = 0
+    @Shared public var showLightbox: Bool = false
+    @Shared public var lightboxShowAltDrawer: Bool = false
+
+    // MARK: Filters & Media Reactivity Triggers
     @Shared public var filterVersion: Int = 1
     @Shared public var mediaVersion: Int = 0
+    @Shared public var videoVersion: Int = 0
     @Shared public var workSeq: Int = 0
     @Shared public var mediaQueueSeq: Int = 0
+    @Shared public var videoQueueSeq: Int = 0
     @Shared public var expandedCWIDs: [String] = []
     @Shared public var revealedMediaIDs: [String] = []
     @Shared public var revealedFilteredIDs: [String] = []
@@ -122,30 +152,103 @@ public final class MasthainStore {
         case search
         case loadThread(statusID: String)
         case loadProfile(accountID: String)
+        case loadProfileMedia(accountID: String)
+        case toggleFollow(accountID: String, follow: Bool)
         case connect(instance: String, token: String)
         case oauthSignIn(instance: String)
-        case postStatus(text: String, spoiler: String, visibility: StatusVisibility, replyTo: String?, poll: [String])
+        case postStatus(
+            text: String,
+            spoiler: String,
+            visibility: StatusVisibility,
+            replyTo: String?,
+            poll: [String],
+            sensitive: Bool,
+            pollExpiresIn: Int,
+            pollMultiple: Bool
+        )
         case statusAction(statusID: String, action: String)
         case votePoll(pollID: String, choice: Int)
+        case saveAttachment(MastodonAttachment)
+    }
+
+    private struct VideoLoadRequest: Sendable {
+        let url: String
+        let loops: Bool
+        let autoPlay: Bool
+        let muted: Bool
     }
 
     private var pendingWork: [PendingWork] = []
     private var pendingPhotoURLs: [String] = []
+    private var pendingFullResURLs: [String] = []
     private var pendingBlurHashes: [BlurHashBatchItem] = []
+    private var pendingVideoLoads: [VideoLoadRequest] = []
+
     private var blurHashCache = OwnedBlurHashCache()
     private var filterEngine = StatusFilterEngine()
-    private var remotePhotos: [String: Photo] = [:]
+    private var remoteAssets: [String: DecodedImageAsset] = [:]
+    private var remoteAssetOrder: [String] = []
+    private var rawMediaBytesCache: [String: [UInt8]] = [:]
+    private var rawMediaBytesOrder: [String] = []
     private var inflightPhotoURLs: Set<String> = []
     private var failedPhotoURLs: Set<String> = []
+
+    private var videoPlayers: [String: Player] = [:]
+    private var videoPlayerOrder: [String] = []
+    private var loadingVideoURLs: Set<String> = []
+    private var failedVideoURLs: Set<String> = []
+
+    private var loomServices: Services? = nil
     private var hasBootstrapped = false
+    private let isHeadlessVerification: Bool
+
+    /// Whether reactive `.task` background network/media queues should run (disabled in deterministic headless verification).
+    public var runsBackgroundTasks: Bool { !isHeadlessVerification }
+
+    /// Current live accent color derived from ``themePreset``.
+    public var accentColor: Color {
+        Color(themePreset.accentHex)
+    }
+
+    /// Binds platform clipboard and browser URL services from `Loom.UI`.
+    public func bindServices(_ services: Services) {
+        if loomServices == nil { loomServices = services }
+    }
+
+    /// Displays a floating glass toast message at the bottom of the window.
+    public func showToast(_ text: String, symbol: Symbol? = nil) {
+        var next = toasts
+        next.append(Toast(text, symbol: symbol))
+        if next.count > 5 { next.removeFirst(next.count - 5) }
+        toasts = next
+    }
+
+    /// Copies `text` to the system clipboard via `Loom.Services` and presents toast confirmation.
+    public func copyToClipboard(_ text: String, feedback: String = "Copied to clipboard") {
+        guard !text.isEmpty else { return }
+        loomServices?.copy(text)
+        showToast(feedback, symbol: .copy)
+    }
+
+    /// Opens an external HTTP/HTTPS link using `Loom.Services` or pure POSIX fallback.
+    public func openExternalURL(_ url: String) {
+        guard url.hasPrefix("https://") || url.hasPrefix("http://") else { return }
+        if let services = loomServices {
+            services.open(url)
+        } else {
+            MastodonClient<LiveHTTPTransport>.openExternalBrowser(url: url)
+        }
+    }
 
     private func enqueue(_ item: PendingWork) {
+        guard !isHeadlessVerification else { return }
         pendingWork.append(item)
         workSeq &+= 1
     }
 
     /// Processes all queued interactive network actions on Loom's structured task lane.
     public func processPendingWork() async {
+        guard !isHeadlessVerification else { return }
         while !pendingWork.isEmpty {
             let item = pendingWork.removeFirst()
             switch item {
@@ -167,33 +270,50 @@ public final class MasthainStore {
                 prefetchVisibleMedia(for: ctx.descendants)
             case .loadProfile(let accountID):
                 await loadProfileStatuses(for: accountID)
+            case .loadProfileMedia(let accountID):
+                await loadProfileMediaStatuses(for: accountID)
+            case .toggleFollow(let accountID, let follow):
+                if let updated = await Self.setFollowingBackground(session: session, accountID: accountID, follow: follow) {
+                    var map = relationships
+                    map[accountID] = updated
+                    relationships = map
+                }
             case .connect(let instance, let token):
                 await connect(instance: instance, accessToken: token)
             case .oauthSignIn(let instance):
                 await signInWithOAuth(instance: instance)
-            case .postStatus(let text, let spoiler, let visibility, let replyTo, let poll):
+            case .postStatus(let text, let spoiler, let visibility, let replyTo, let poll, let sensitive, let expiresIn, let multiple):
                 if let created = await Self.postStatusBackground(
                     session: session,
                     content: text,
                     spoilerText: spoiler,
                     visibility: visibility,
                     inReplyToId: replyTo,
-                    pollOptions: poll
+                    pollOptions: poll,
+                    sensitive: sensitive,
+                    pollExpiresIn: expiresIn,
+                    pollMultiple: multiple
                 ) {
                     statuses.insert(created, at: 0)
                     if let replyTo { mutateStatus(id: replyTo) { $0.repliesCount &+= 1 } }
+                    showToast("Post published", symbol: .checkCircle)
+                } else {
+                    showToast("Failed to publish post", symbol: .warning)
                 }
             case .statusAction(let statusID, let action):
                 _ = await Self.performActionBackground(session: session, statusID: statusID, action: action)
             case .votePoll(let pollID, let choice):
                 _ = await Self.votePollBackground(session: session, pollID: pollID, choice: choice)
+            case .saveAttachment(let att):
+                await performSaveAttachment(att)
             }
         }
     }
 
     /// Decodes queued BlurHash placeholders and downloads remote avatars/media concurrently across CPU cores
-    /// via `swift-parallel` (`BlurHashSIMD.decodeBatchParallel` + `MastodonClient.downloadMediaBatchParallel`).
+    /// via `swift-parallel`, supporting multi-frame GIF/WebP animations and full-resolution lightbox upgrades.
     public func processMediaQueue() async {
+        guard !isHeadlessVerification else { return }
         // 1. Multi-core Parallel batch BlurHash pre-decoding
         if !pendingBlurHashes.isEmpty {
             let bhBatch = pendingBlurHashes
@@ -209,14 +329,33 @@ public final class MasthainStore {
             if updatedBH { mediaVersion &+= 1 }
         }
 
-        // 2. Multi-core Parallel batch TLS 1.3 media download + off-main-thread decode
+        // 2. Priority full-resolution lightbox image loads (up to 12 MB)
+        while !pendingFullResURLs.isEmpty {
+            let url = pendingFullResURLs.removeFirst()
+            if remoteAssets[url] != nil {
+                inflightPhotoURLs.remove(url)
+                continue
+            }
+            let bytes = await Self.downloadFullImageBackground(url: url)
+            inflightPhotoURLs.remove(url)
+            if let bytes, let asset = await MediaImageDecoder.decode(bytes) {
+                storeAsset(asset, for: url)
+                storeRawBytes(bytes, for: url)
+                mediaVersion &+= 1
+            } else {
+                failedPhotoURLs.insert(url)
+                mediaVersion &+= 1
+            }
+        }
+
+        // 3. Multi-core Parallel batch TLS 1.3 media download + off-main-thread decode (including animated GIF/WebP)
         while !pendingPhotoURLs.isEmpty {
             let batchCount = min(6, pendingPhotoURLs.count)
             var batch: [String] = []
             batch.reserveCapacity(batchCount)
             for _ in 0..<batchCount {
                 let url = pendingPhotoURLs.removeFirst()
-                if remotePhotos[url] == nil && !failedPhotoURLs.contains(url) {
+                if remoteAssets[url] == nil && !failedPhotoURLs.contains(url) {
                     batch.append(url)
                 } else {
                     inflightPhotoURLs.remove(url)
@@ -228,23 +367,101 @@ public final class MasthainStore {
             var anyUpdated = false
             for item in downloaded {
                 inflightPhotoURLs.remove(item.url)
-                if let bytes = item.bytes, let photo = await Photo.decoded(bytes) {
-                    if remotePhotos.count > 180 { remotePhotos.removeAll() }
-                    remotePhotos[item.url] = photo
+                if let bytes = item.bytes, let asset = await MediaImageDecoder.decode(bytes) {
+                    storeAsset(asset, for: item.url)
                     anyUpdated = true
                 } else {
                     failedPhotoURLs.insert(item.url)
+                    anyUpdated = true
                 }
             }
             if anyUpdated { mediaVersion &+= 1 }
         }
     }
 
+    /// Processes queued video, GIFV, and audio downloads and initializes `LoomMedia.Player` instances.
+    public func processVideoQueue() async {
+        guard !isHeadlessVerification else { return }
+        while !pendingVideoLoads.isEmpty {
+            let req = pendingVideoLoads.removeFirst()
+            if let existing = videoPlayers[req.url] {
+                loadingVideoURLs.remove(req.url)
+                existing.setLoops(req.loops)
+                existing.setMuted(req.muted)
+                if req.autoPlay { existing.play() }
+                videoVersion &+= 1
+                continue
+            }
+            let bytes: [UInt8]?
+            if let cached = rawMediaBytesCache[req.url] {
+                bytes = cached
+            } else {
+                bytes = await Self.downloadVideoBackground(url: req.url)
+            }
+            loadingVideoURLs.remove(req.url)
+            if let bytes, !bytes.isEmpty {
+                storeRawBytes(bytes, for: req.url)
+                let player = Player(bytes, loops: req.loops)
+                player.setMuted(req.muted)
+                if req.autoPlay { player.play() }
+                storeVideoPlayer(player, for: req.url)
+                failedVideoURLs.remove(req.url)
+            } else {
+                failedVideoURLs.insert(req.url)
+            }
+            videoVersion &+= 1
+        }
+    }
+
+    private func storeAsset(_ asset: DecodedImageAsset, for url: String) {
+        if remoteAssets[url] == nil {
+            remoteAssetOrder.append(url)
+            if remoteAssetOrder.count > 240 {
+                let evictCount = 40
+                for i in 0..<evictCount {
+                    remoteAssets.removeValue(forKey: remoteAssetOrder[i])
+                }
+                remoteAssetOrder.removeFirst(evictCount)
+            }
+        }
+        remoteAssets[url] = asset
+        failedPhotoURLs.remove(url)
+    }
+
+    private func storeRawBytes(_ bytes: [UInt8], for url: String) {
+        if rawMediaBytesCache[url] == nil {
+            rawMediaBytesOrder.append(url)
+            while rawMediaBytesOrder.count > 5 {
+                let oldest = rawMediaBytesOrder.removeFirst()
+                rawMediaBytesCache.removeValue(forKey: oldest)
+            }
+        }
+        rawMediaBytesCache[url] = bytes
+    }
+
+    private func storeVideoPlayer(_ player: Player, for url: String) {
+        if videoPlayers[url] == nil {
+            videoPlayerOrder.append(url)
+            while videoPlayerOrder.count > 6 {
+                let oldest = videoPlayerOrder.removeFirst()
+                if let oldPlayer = videoPlayers.removeValue(forKey: oldest) {
+                    oldPlayer.pause()
+                }
+            }
+        }
+        videoPlayers[url] = player
+    }
+
     /// Creates a store configured for live Mastodon connectivity.
-    public init() {}
+    @export(interface)
+    public init() {
+        self.isHeadlessVerification = false
+    }
 
     /// Creates a store pre-populated with statuses (used by deterministic headless UI verification).
+    @export(interface)
     public init(initialStatuses: [MastodonStatus], trendingTags: [TrendingTag] = []) {
+        self.isHeadlessVerification = true
         self.statuses = initialStatuses
         self.trendingTags = trendingTags
         self.hasBootstrapped = true
@@ -254,7 +471,7 @@ public final class MasthainStore {
 
     /// Connects live to the active Mastodon server on first appearance without blocking the UI thread.
     public func bootstrapIfNeeded() async {
-        guard !hasBootstrapped else { return }
+        guard !isHeadlessVerification, !hasBootstrapped else { return }
         hasBootstrapped = true
         await loadCurrentFeed()
         await loadExploreData()
@@ -277,11 +494,14 @@ public final class MasthainStore {
     }
 
     @concurrent
-    private static func fetchExploreBackground(session: SessionCredentials) async -> ([TrendingTag], [MastodonCard]) {
+    private static func fetchExploreBackground(
+        session: SessionCredentials
+    ) async -> ([MastodonStatus], [TrendingTag], [MastodonCard]) {
         let client = MastodonClient(transport: LiveHTTPTransport())
-        let tags = client.fetchTrendingTags(session: session, limit: 12)
-        let links = client.fetchTrendingLinks(session: session, limit: 8)
-        return (tags, links)
+        let posts = (try? client.fetchTimeline(session: session, kind: .trending, limit: 15)) ?? []
+        let tags = client.fetchTrendingTags(session: session, limit: 15)
+        let links = client.fetchTrendingLinks(session: session, limit: 10)
+        return (posts, tags, links)
     }
 
     @concurrent
@@ -291,21 +511,51 @@ public final class MasthainStore {
     }
 
     @concurrent
-    private static func fetchAccountStatusesBackground(session: SessionCredentials, accountID: String) async -> [MastodonStatus] {
+    private static func fetchAccountStatusesBackground(
+        session: SessionCredentials,
+        accountID: String,
+        onlyMedia: Bool,
+        excludeReplies: Bool
+    ) async -> [MastodonStatus] {
         let client = MastodonClient(transport: LiveHTTPTransport())
-        return client.fetchAccountStatuses(session: session, accountID: accountID, limit: 20)
+        return client.fetchAccountStatuses(
+            session: session,
+            accountID: accountID,
+            limit: onlyMedia ? 30 : 20,
+            onlyMedia: onlyMedia,
+            excludeReplies: excludeReplies
+        )
+    }
+
+    @concurrent
+    private static func fetchRelationshipsBackground(
+        session: SessionCredentials,
+        accountIDs: [String]
+    ) async -> [AccountRelationship] {
+        let client = MastodonClient(transport: LiveHTTPTransport())
+        return client.fetchRelationships(session: session, accountIDs: accountIDs)
+    }
+
+    @concurrent
+    private static func setFollowingBackground(
+        session: SessionCredentials,
+        accountID: String,
+        follow: Bool
+    ) async -> AccountRelationship? {
+        let client = MastodonClient(transport: LiveHTTPTransport())
+        return client.setFollowing(session: session, accountID: accountID, follow: follow)
     }
 
     @concurrent
     private static func searchBackground(session: SessionCredentials, query: String) async -> SearchResults {
         let client = MastodonClient(transport: LiveHTTPTransport())
-        return client.search(session: session, query: query, limit: 10)
+        return client.search(session: session, query: query, limit: 12)
     }
 
     @concurrent
     private static func fetchNotificationsBackground(session: SessionCredentials) async -> [MastodonNotification] {
         let client = MastodonClient(transport: LiveHTTPTransport())
-        return client.fetchNotifications(session: session, limit: 20)
+        return client.fetchNotifications(session: session, limit: 30)
     }
 
     @concurrent
@@ -317,7 +567,19 @@ public final class MasthainStore {
     @concurrent
     private static func downloadMediaBatchBackground(urls: [String]) async -> [(url: String, bytes: [UInt8]?)] {
         let client = MastodonClient(transport: LiveHTTPTransport())
-        return await client.downloadMediaBatchParallel(urls: urls, maxBytes: 2 * 1024 * 1024, maxWorkers: 6)
+        return await client.downloadMediaBatchParallel(urls: urls, maxBytes: 4 * 1024 * 1024, maxWorkers: 6)
+    }
+
+    @concurrent
+    private static func downloadFullImageBackground(url: String) async -> [UInt8]? {
+        let client = MastodonClient(transport: LiveHTTPTransport())
+        return client.downloadFullImageBytes(url: url, maxBytes: 12 * 1024 * 1024)
+    }
+
+    @concurrent
+    private static func downloadVideoBackground(url: String) async -> [UInt8]? {
+        let client = MastodonClient(transport: LiveHTTPTransport())
+        return client.downloadVideoBytes(url: url, maxBytes: 28 * 1024 * 1024)
     }
 
     @concurrent
@@ -338,7 +600,10 @@ public final class MasthainStore {
         spoilerText: String,
         visibility: StatusVisibility,
         inReplyToId: String?,
-        pollOptions: [String]
+        pollOptions: [String],
+        sensitive: Bool,
+        pollExpiresIn: Int,
+        pollMultiple: Bool
     ) async -> MastodonStatus? {
         let client = MastodonClient(transport: LiveHTTPTransport())
         return client.postStatus(
@@ -347,7 +612,10 @@ public final class MasthainStore {
             spoilerText: spoilerText,
             visibility: visibility,
             inReplyToId: inReplyToId,
-            pollOptions: pollOptions
+            pollOptions: pollOptions,
+            sensitive: sensitive,
+            pollExpiresIn: pollExpiresIn,
+            pollMultiple: pollMultiple
         )
     }
 
@@ -391,6 +659,8 @@ public final class MasthainStore {
 
         isLoadingFeed = true
         statusMessage = ""
+        failedPhotoURLs.removeAll()
+        pauseAllVideos()
 
         var effectiveKind = kind
         var fetched = await Self.fetchTimelineBackground(
@@ -400,8 +670,7 @@ public final class MasthainStore {
             maxID: nil
         )
 
-        // Some instances (like mastodon.social) require auth for `/api/v1/timelines/public`;
-        // automatically fall back to live `/api/v1/trends/statuses` so the user always sees real posts.
+        // Fallback to live trending statuses if a server restricts unauthenticated public timelines.
         if (fetched == nil || fetched?.isEmpty == true) && activeTag == nil && !currentSession.isSignedIn && effectiveKind != .trending {
             effectiveKind = .trending
             fetched = await Self.fetchTimelineBackground(
@@ -446,13 +715,17 @@ public final class MasthainStore {
         }
     }
 
-    /// Loads live trending hashtags and trending news links from the connected instance.
+    /// Loads live trending posts, trending hashtags, and trending news links from the connected instance.
     public func loadExploreData() async {
-        let (tags, links) = await Self.fetchExploreBackground(session: session)
+        let (posts, tags, links) = await Self.fetchExploreBackground(session: session)
+        if !posts.isEmpty {
+            trendingStatuses = posts
+            prefetchVisibleMedia(for: posts)
+        }
         if !tags.isEmpty { trendingTags = tags }
         if !links.isEmpty {
             trendingLinks = links
-            for card in links.prefix(6) where !card.imageURL.isEmpty {
+            for card in links.prefix(8) where !card.imageURL.isEmpty {
                 requestRemotePhoto(url: card.imageURL)
             }
         }
@@ -463,9 +736,17 @@ public final class MasthainStore {
         guard session.isSignedIn else { return }
         let items = await Self.fetchNotificationsBackground(session: session)
         notifications = items
-        for n in items.prefix(10) where !n.account.avatarURL.isEmpty {
-            requestRemotePhoto(url: n.account.avatarURL)
+        for n in items.prefix(15) {
+            if !n.account.avatarURL.isEmpty { requestRemotePhoto(url: n.account.avatarURL) }
+            if let att = n.status?.attachments.first, !att.displayImageURL.isEmpty {
+                requestRemotePhoto(url: att.displayImageURL)
+            }
         }
+    }
+
+    /// Filtered notifications matching ``notificationFilter``.
+    public var filteredNotifications: [MastodonNotification] {
+        notifications.filter { notificationFilter.matches($0.kind) }
     }
 
     /// Executes a live server search (`/api/v2/search`).
@@ -479,36 +760,26 @@ public final class MasthainStore {
         let results = await Self.searchBackground(session: session, query: q)
         isSearching = false
         searchResults = results
-        for a in results.accounts.prefix(8) where !a.avatarURL.isEmpty { requestRemotePhoto(url: a.avatarURL) }
+        for a in results.accounts.prefix(10) where !a.avatarURL.isEmpty { requestRemotePhoto(url: a.avatarURL) }
         prefetchVisibleMedia(for: results.statuses)
     }
 
     // MARK: Navigation Actions
 
-    /// Triggers an asynchronous feed refresh.
     public func refreshFeed() { enqueue(.loadFeed) }
-
-    /// Triggers pagination of older posts.
     public func triggerLoadMore() { enqueue(.loadMore) }
-
-    /// Triggers a live server search.
     public func triggerSearch() { enqueue(.search) }
-
-    /// Triggers an authenticated notifications refresh.
     public func triggerRefreshNotifications() { enqueue(.loadNotifications) }
-
-    /// Triggers server switching or Bearer-token verification.
     public func triggerConnect(instance: String, accessToken: String) {
         enqueue(.connect(instance: instance, token: accessToken))
     }
-
-    /// Triggers one-click RFC 8252 OAuth 2.0 browser sign-in on `instance`.
     public func triggerOAuthSignIn(instance: String) {
         enqueue(.oauthSignIn(instance: instance))
     }
 
     /// Switches sidebar destination and loads its live feed if needed.
     public func selectDestination(_ next: MasthainDestination) {
+        pauseAllVideos()
         destination = next
         activeHashtag = nil
         detailStack = []
@@ -520,13 +791,18 @@ public final class MasthainStore {
         case .notifications:
             enqueue(.loadNotifications)
         case .profile:
-            if let acct = signedInAccount { enqueue(.loadProfile(accountID: acct.id)) }
+            if let acct = signedInAccount {
+                profileAccountID = acct.id
+                profileTab = .posts
+                enqueue(.loadProfile(accountID: acct.id))
+            }
         }
     }
 
     /// Opens a live hashtag timeline (`/api/v1/timelines/tag/:tag`).
     public func openHashtag(_ tag: String) {
         let clean = tag.hasPrefix("#") ? String(tag.dropFirst()) : tag
+        pauseAllVideos()
         activeHashtag = clean
         destination = .local
         detailStack = []
@@ -541,37 +817,101 @@ public final class MasthainStore {
 
     /// Pushes a live Thread View and fetches its real ancestors and replies from the server.
     public func openThread(_ status: MastodonStatus) {
+        pauseAllVideos()
         detailStack.append(.thread(status))
         threadContext = StatusContext()
         threadLoading = true
         enqueue(.loadThread(statusID: status.id))
     }
 
-    /// Pushes a live Account Profile View and fetches the user's real posts from the server.
+    /// Pushes a live Account Profile View and fetches the user's real posts and relationship state.
     public func openAccount(_ account: MastodonAccount) {
+        pauseAllVideos()
         detailStack.append(.account(account))
+        profileAccountID = account.id
+        profileTab = .posts
+        profileStatuses = []
+        profileMediaStatuses = []
         if !account.avatarURL.isEmpty { requestRemotePhoto(url: account.avatarURL) }
         if !account.headerURL.isEmpty { requestRemotePhoto(url: account.headerURL) }
         enqueue(.loadProfile(accountID: account.id))
     }
 
+    /// Switches the active tab (`Posts`, `Replies`, `Media`) on an Account Profile screen.
+    public func selectProfileTab(_ tab: ProfileTab, for accountID: String) {
+        profileTab = tab
+        profileAccountID = accountID
+        if tab == .media {
+            if profileMediaStatuses.isEmpty {
+                enqueue(.loadProfileMedia(accountID: accountID))
+            }
+        } else {
+            enqueue(.loadProfile(accountID: accountID))
+        }
+    }
+
     private func loadProfileStatuses(for accountID: String) async {
-        profileStatuses = []
         profileLoading = true
-        let posts = await Self.fetchAccountStatusesBackground(session: session, accountID: accountID)
+        let excludeReplies = (profileTab == .posts)
+        let posts = await Self.fetchAccountStatusesBackground(
+            session: session,
+            accountID: accountID,
+            onlyMedia: false,
+            excludeReplies: excludeReplies
+        )
         profileStatuses = posts
         profileLoading = false
         prefetchVisibleMedia(for: posts)
+
+        if session.isSignedIn, relationships[accountID] == nil {
+            let rels = await Self.fetchRelationshipsBackground(session: session, accountIDs: [accountID])
+            if let rel = rels.first {
+                var map = relationships
+                map[accountID] = rel
+                relationships = map
+            }
+        }
+    }
+
+    private func loadProfileMediaStatuses(for accountID: String) async {
+        profileMediaLoading = true
+        let mediaPosts = await Self.fetchAccountStatusesBackground(
+            session: session,
+            accountID: accountID,
+            onlyMedia: true,
+            excludeReplies: false
+        )
+        profileMediaStatuses = mediaPosts
+        profileMediaLoading = false
+        prefetchVisibleMedia(for: mediaPosts)
+    }
+
+    /// Follows or unfollows `account` when signed in.
+    public func toggleFollow(_ account: MastodonAccount) {
+        guard session.isSignedIn else {
+            showAccountSheet = true
+            showToast("Sign in to follow \(account.handle)", symbol: .person)
+            return
+        }
+        let current = relationships[account.id]?.following ?? false
+        let next = !current
+        var map = relationships
+        var rel = map[account.id] ?? AccountRelationship(id: account.id)
+        rel.following = next
+        map[account.id] = rel
+        relationships = map
+        showToast(next ? "Followed \(account.handle)" : "Unfollowed \(account.handle)", symbol: next ? .checkCircle : .person)
+        enqueue(.toggleFollow(accountID: account.id, follow: next))
     }
 
     /// Pops the top route from the detail navigation stack.
     public func popDetail() {
+        pauseAllVideos()
         if !detailStack.isEmpty { detailStack.removeLast() }
     }
 
-    // MARK: Instance Switching & Token Sign-In
+    // MARK: Instance Switching & Token / OAuth Sign-In
 
-    /// Connects to a public Mastodon server (browse mode) or verifies an access token (signed-in mode).
     public func connect(instance rawInstance: String, accessToken rawToken: String) async {
         let normalized = SessionCredentials.normalizeInstance(rawInstance)
         let trimmedToken = rawToken.split(separator: " ").joined()
@@ -592,6 +932,7 @@ public final class MasthainStore {
                 detailStack = []
                 if !verified.avatarURL.isEmpty { requestRemotePhoto(url: verified.avatarURL) }
                 if !verified.headerURL.isEmpty { requestRemotePhoto(url: verified.headerURL) }
+                showToast("Signed in as \(verified.handle)", symbol: .checkCircle)
                 await loadCurrentFeed()
                 await loadExploreData()
                 await loadNotifications()
@@ -602,17 +943,18 @@ public final class MasthainStore {
             session = nextSession
             signedInAccount = nil
             notifications = []
+            relationships = [:]
             authFeedback = ""
             showAccountSheet = false
             activeHashtag = nil
             detailStack = []
             if destination == .home { destination = .local }
+            showToast("Connected to \(normalized)", symbol: .globe)
             await loadCurrentFeed()
             await loadExploreData()
         }
     }
 
-    /// Signs in directly via RFC 8252 OAuth 2.0 loopback browser authorization over pure Embedded Swift TLS 1.3.
     public func signInWithOAuth(instance rawInstance: String) async {
         let normalized = SessionCredentials.normalizeInstance(rawInstance)
         isVerifyingAuth = true
@@ -649,6 +991,7 @@ public final class MasthainStore {
             detailStack = []
             if !verified.avatarURL.isEmpty { requestRemotePhoto(url: verified.avatarURL) }
             if !verified.headerURL.isEmpty { requestRemotePhoto(url: verified.headerURL) }
+            showToast("Welcome, \(verified.effectiveName)", symbol: .checkCircle)
             await loadCurrentFeed()
             await loadExploreData()
             await loadNotifications()
@@ -657,24 +1000,59 @@ public final class MasthainStore {
         }
     }
 
-    /// Signs out of the current Mastodon access token while staying connected to the server publicly.
     public func signOut() {
         session = SessionCredentials(instance: session.instance, accessToken: "")
         signedInAccount = nil
         notifications = []
+        relationships = [:]
         if destination == .home { destination = .local }
+        showToast("Signed out", symbol: .person)
         enqueue(.loadFeed)
     }
 
-    // MARK: Progressive Media & BlurHash Photo Loading
+    // MARK: Progressive Still/Animated Image & Video/Audio Player Management
 
-    /// Returns the real downloaded `Photo` for `url` if ready, kicking off an async background download otherwise.
-    public func remotePhoto(for url: String) -> Photo? {
+    /// Returns the decoded image asset (still or animated GIF/WebP) for `url`, queueing an async download if absent.
+    public func remoteAsset(for url: String) -> DecodedImageAsset? {
         _ = mediaVersion
         guard !url.isEmpty else { return nil }
-        if let hit = remotePhotos[url] { return hit }
+        if let hit = remoteAssets[url] { return hit }
         requestRemotePhoto(url: url)
         return nil
+    }
+
+    /// Returns the first frame `Photo` for `url`, queueing an async download if absent.
+    public func remotePhoto(for url: String) -> Photo? {
+        remoteAsset(for: url)?.firstFrame
+    }
+
+    /// Returns `true` when `url` failed to download or decode and can be retried.
+    public func isPhotoFailed(_ url: String) -> Bool {
+        _ = mediaVersion
+        return failedPhotoURLs.contains(url)
+    }
+
+    /// Clears a failed image state and retries downloading `url`.
+    public func retryRemotePhoto(url: String) {
+        guard !url.isEmpty else { return }
+        failedPhotoURLs.remove(url)
+        inflightPhotoURLs.remove(url)
+        requestRemotePhoto(url: url)
+        mediaVersion &+= 1
+    }
+
+    /// Queues a high-priority full-resolution image download (up to 12 MB) for lightbox viewing.
+    public func requestFullResolutionPhoto(url: String) {
+        guard !isHeadlessVerification,
+              !url.isEmpty,
+              remoteAssets[url] == nil,
+              !inflightPhotoURLs.contains(url),
+              url.hasPrefix("https://") || url.hasPrefix("http://")
+        else { return }
+        failedPhotoURLs.remove(url)
+        inflightPhotoURLs.insert(url)
+        pendingFullResURLs.append(url)
+        mediaQueueSeq &+= 1
     }
 
     /// Returns a fast SIMD-decoded BlurHash placeholder `Photo` while the real image downloads.
@@ -682,9 +1060,138 @@ public final class MasthainStore {
         blurHashCache.photo(for: hash, width: width, height: height)
     }
 
+    /// Returns an active `LoomMedia.Player` for a video, GIFV, or audio URL if downloaded.
+    public func videoPlayer(for url: String) -> Player? {
+        _ = videoVersion
+        return videoPlayers[url]
+    }
+
+    /// `true` while `url` is actively downloading over TLS 1.3.
+    public func isVideoLoading(_ url: String) -> Bool {
+        _ = videoVersion
+        return loadingVideoURLs.contains(url)
+    }
+
+    /// `true` if downloading or decoding `url` failed.
+    public func isVideoFailed(_ url: String) -> Bool {
+        _ = videoVersion
+        return failedVideoURLs.contains(url)
+    }
+
+    /// Downloads (if needed) and starts or prepares a `LoomMedia.Player` for a video, GIFV, or audio URL.
+    public func requestVideoPlayer(url: String, loops: Bool, autoPlay: Bool, muted: Bool) {
+        guard !isHeadlessVerification, !url.isEmpty, url.hasPrefix("https://") || url.hasPrefix("http://") else { return }
+        if let existing = videoPlayers[url] {
+            existing.setLoops(loops)
+            existing.setMuted(muted)
+            if autoPlay {
+                if !muted { pauseAllVideos(exceptURL: url) }
+                existing.play()
+            }
+            videoVersion &+= 1
+            return
+        }
+        guard !loadingVideoURLs.contains(url) else { return }
+        failedVideoURLs.remove(url)
+        loadingVideoURLs.insert(url)
+        pendingVideoLoads.append(VideoLoadRequest(url: url, loops: loops, autoPlay: autoPlay, muted: muted))
+        videoVersion &+= 1
+        videoQueueSeq &+= 1
+    }
+
+    /// Pauses all active `LoomMedia.Player` instances except `exceptURL`.
+    public func pauseAllVideos(exceptURL: String? = nil) {
+        for (url, player) in videoPlayers where url != exceptURL {
+            if player.isPlaying { player.pause() }
+        }
+    }
+
+    // MARK: Full-Screen Media Lightbox
+
+    /// Opens the full-screen media lightbox carousel at `startIndex`, pausing inline playback and upgrading to full resolution.
+    @export(interface)
+    public func openLightbox(attachments: [MastodonAttachment], startIndex: Int = 0) {
+        guard !attachments.isEmpty else { return }
+        let clamped = min(max(startIndex, 0), attachments.count - 1)
+        pauseAllVideos()
+        lightboxAttachments = attachments
+        lightboxIndex = clamped
+        lightboxShowAltDrawer = false
+        showLightbox = true
+        prepareLightboxItem(at: clamped)
+    }
+
+    /// Opens a single remote image (such as a profile avatar or header banner) in the full-screen lightbox.
+    public func openSingleImageLightbox(url: String, title: String) {
+        guard !url.isEmpty else { return }
+        let att = MastodonAttachment(id: url, kind: .image, url: url, previewURL: url, altText: title)
+        openLightbox(attachments: [att], startIndex: 0)
+    }
+
+    /// Preloads full-resolution pixels or `LoomMedia.Player` for the active lightbox slide.
+    public func prepareLightboxItem(at index: Int) {
+        guard lightboxAttachments.indices.contains(index) else { return }
+        let att = lightboxAttachments[index]
+        if att.isPlayableVideo || att.isAudio {
+            let playURL = att.playableURL
+            pauseAllVideos(exceptURL: playURL)
+            requestVideoPlayer(
+                url: playURL,
+                loops: att.kind == .gifv,
+                autoPlay: true,
+                muted: att.kind == .gifv
+            )
+        } else {
+            let fullURL = att.fullResolutionURL
+            if !fullURL.isEmpty { requestFullResolutionPhoto(url: fullURL) }
+        }
+    }
+
+    /// Dismisses the full-screen media lightbox and pauses active lightbox playback.
+    @export(interface)
+    public func closeLightbox() {
+        showLightbox = false
+        lightboxShowAltDrawer = false
+        pauseAllVideos()
+    }
+
+    /// Saves `attachment` to `~/Downloads` using `LoomSystem.Files` and posts confirmation toast.
+    public func saveAttachmentToDownloads(_ attachment: MastodonAttachment) {
+        showToast("Saving \(attachment.suggestedFilename)…", symbol: .download)
+        enqueue(.saveAttachment(attachment))
+    }
+
+    private func performSaveAttachment(_ att: MastodonAttachment) async {
+        let targetURL = att.fullResolutionURL
+        guard !targetURL.isEmpty else {
+            showToast("No downloadable media URL", symbol: .warning)
+            return
+        }
+        let bytes: [UInt8]?
+        if let cached = rawMediaBytesCache[targetURL] {
+            bytes = cached
+        } else if att.isPlayableVideo || att.isAudio {
+            bytes = await Self.downloadVideoBackground(url: targetURL)
+        } else {
+            bytes = await Self.downloadFullImageBackground(url: targetURL)
+        }
+        guard let bytes, !bytes.isEmpty else {
+            showToast("Could not download media", symbol: .warning)
+            return
+        }
+        storeRawBytes(bytes, for: targetURL)
+        if let path = MediaFileSaver.saveToDownloads(bytes: bytes, suggestedFilename: att.suggestedFilename) {
+            let name = path.split(separator: "/").last.map(String.init) ?? att.suggestedFilename
+            showToast("Saved \(name) to Downloads", symbol: .checkCircle)
+        } else {
+            showToast("Could not write file to Downloads", symbol: .warning)
+        }
+    }
+
     private func requestRemotePhoto(url: String) {
-        guard !url.isEmpty,
-              remotePhotos[url] == nil,
+        guard !isHeadlessVerification,
+              !url.isEmpty,
+              remoteAssets[url] == nil,
               !inflightPhotoURLs.contains(url),
               !failedPhotoURLs.contains(url),
               url.hasPrefix("https://") || url.hasPrefix("http://")
@@ -697,9 +1204,9 @@ public final class MasthainStore {
 
     private func prefetchVisibleMedia(for batch: [MastodonStatus]) {
         var addedBH = false
-        for st in batch.prefix(12) {
+        for st in batch.prefix(16) {
             if !st.account.avatarURL.isEmpty { requestRemotePhoto(url: st.account.avatarURL) }
-            for att in st.attachments.prefix(2) {
+            for att in st.attachments.prefix(4) {
                 if !att.blurHash.isEmpty {
                     let item = BlurHashBatchItem(hash: att.blurHash.string, width: 32, height: 24)
                     if !blurHashCache.contains(cacheKey: item.cacheKey) {
@@ -718,9 +1225,8 @@ public final class MasthainStore {
         if addedBH { mediaQueueSeq &+= 1 }
     }
 
-    // MARK: Interactive Post Actions (Live API + Optimistic UI)
+    // MARK: Interactive Post Actions (Live API + Optimistic UI + Toast Feedback)
 
-    /// Toggles favourite state on a status, syncing with the server when signed in.
     public func toggleFavourite(_ statusID: String) {
         var newState = false
         mutateStatus(id: statusID) { st in
@@ -733,7 +1239,6 @@ public final class MasthainStore {
         }
     }
 
-    /// Toggles boost (reblog) state on a status, syncing with the server when signed in.
     public func toggleReblog(_ statusID: String) {
         var newState = false
         mutateStatus(id: statusID) { st in
@@ -746,7 +1251,6 @@ public final class MasthainStore {
         }
     }
 
-    /// Toggles bookmark state on a status, syncing with the server when signed in.
     public func toggleBookmark(_ statusID: String) {
         var bookmarkedNow = false
         var snapshot: MastodonStatus? = nil
@@ -764,12 +1268,12 @@ public final class MasthainStore {
                 localBookmarks.removeAll { $0.id == snapshot.id }
             }
         }
+        showToast(bookmarkedNow ? "Added to Bookmarks" : "Removed Bookmark", symbol: .bookmark)
         if session.isSignedIn {
             enqueue(.statusAction(statusID: statusID, action: bookmarkedNow ? "bookmark" : "unbookmark"))
         }
     }
 
-    /// Votes for `optionIndex` on an interactive poll.
     public func votePoll(statusID: String, optionIndex: Int) {
         var pollID: String? = nil
         mutateStatus(id: statusID) { st in
@@ -782,9 +1286,32 @@ public final class MasthainStore {
             st.poll = poll
             pollID = poll.id
         }
+        showToast("Vote recorded", symbol: .checkCircle)
         if session.isSignedIn, let pollID {
             enqueue(.votePoll(pollID: pollID, choice: optionIndex))
         }
+    }
+
+    /// Opens the composer prefilled with a link to quote `status`.
+    public func quoteStatus(_ status: MastodonStatus) {
+        composeReplyTarget = nil
+        let link = status.url.isEmpty ? status.account.handle : status.url
+        composePrefillText = "\n\n\(link)"
+        showComposeSheet = true
+    }
+
+    /// Opens the composer prefilled with a link from a preview card.
+    public func quoteCard(_ card: MastodonCard) {
+        composeReplyTarget = nil
+        composePrefillText = "\(card.title)\n\(card.url)"
+        showComposeSheet = true
+    }
+
+    /// Opens the composer targeting `status` as a reply.
+    public func beginReply(to status: MastodonStatus) {
+        composeReplyTarget = status
+        composePrefillText = "\(status.account.handle) "
+        showComposeSheet = true
     }
 
     /// Publishes a new post or reply (remotely when signed in, or locally when browsing as guest).
@@ -792,13 +1319,17 @@ public final class MasthainStore {
         text: String,
         spoilerText: String,
         visibility: StatusVisibility,
-        pollOptions: [String]
+        pollOptions: [String],
+        sensitive: Bool = false,
+        pollExpiresIn: Int = 86400,
+        pollMultiple: Bool = false
     ) {
         guard !text.isEmpty else { return }
         let replyTarget = composeReplyTarget
         let validPoll = pollOptions.filter { !$0.isEmpty }
         showComposeSheet = false
         composeReplyTarget = nil
+        composePrefillText = ""
 
         if session.isSignedIn {
             enqueue(.postStatus(
@@ -806,7 +1337,10 @@ public final class MasthainStore {
                 spoiler: spoilerText,
                 visibility: visibility,
                 replyTo: replyTarget?.id,
-                poll: validPoll
+                poll: validPoll,
+                sensitive: sensitive,
+                pollExpiresIn: pollExpiresIn,
+                pollMultiple: pollMultiple
             ))
         } else {
             let guest = MastodonAccount(
@@ -817,8 +1351,9 @@ public final class MasthainStore {
             )
             let poll: MastodonPoll? = validPoll.count >= 2 ? MastodonPoll(
                 id: "draft-poll-\(statuses.count)",
+                multiple: pollMultiple,
                 options: validPoll.map { PollOption(title: $0, votesCount: 0) },
-                expiresLabel: "24h"
+                expiresLabel: "\(max(pollExpiresIn / 3600, 1))h"
             ) : nil
             let draft = MastodonStatus(
                 id: "draft-\(statuses.count + 1)",
@@ -827,11 +1362,13 @@ public final class MasthainStore {
                 contentHTML: "<p>\(text)</p>",
                 spoilerText: spoilerText,
                 visibility: visibility,
+                sensitive: sensitive,
                 inReplyToId: replyTarget?.id,
                 poll: poll,
                 instanceDomain: session.instance
             )
             statuses.insert(draft, at: 0)
+            showToast("Saved local draft", symbol: .compose)
         }
     }
 
@@ -845,6 +1382,11 @@ public final class MasthainStore {
             var copy = profileStatuses
             edit(&copy[idx])
             profileStatuses = copy
+        }
+        if let idx = trendingStatuses.firstIndex(where: { $0.id == id }) {
+            var copy = trendingStatuses
+            edit(&copy[idx])
+            trendingStatuses = copy
         }
     }
 
@@ -860,6 +1402,18 @@ public final class MasthainStore {
     public func toggleMediaReveal(_ statusID: String) {
         if let i = revealedMediaIDs.firstIndex(of: statusID) { revealedMediaIDs.remove(at: i) }
         else { revealedMediaIDs.append(statusID) }
+    }
+
+    /// Evaluates whether media attachments for `status` should currently be obscured behind the BlurHash guard.
+    public func shouldHideMedia(for status: MastodonStatus) -> Bool {
+        switch mediaDisplayMode {
+        case .alwaysShow:
+            return false
+        case .hideSensitive:
+            return status.sensitive && !isMediaRevealed(status.id)
+        case .hideAll:
+            return !isMediaRevealed(status.id)
+        }
     }
 
     public func isFilteredRevealed(_ statusID: String) -> Bool { revealedFilteredIDs.contains(statusID) }
@@ -881,6 +1435,7 @@ public final class MasthainStore {
         guard !keyword.isEmpty else { return }
         filterEngine.addRule(title: title.isEmpty ? keyword : title, keyword: keyword, action: action)
         filterVersion = filterEngine.generation
+        showToast("Added filter \"\(keyword)\"", symbol: .filter)
     }
 
     public func toggleFilterRule(id: Int) {
@@ -907,7 +1462,7 @@ public final class MasthainStore {
         }
     }
 
-    /// Routes an inline link tap inside a post (`#hashtag` opens live hashtag timeline, mentions trigger search).
+    /// Routes an inline link tap inside a post (`#hashtag` opens live hashtag timeline, mentions trigger search, external URLs open in browser).
     public func handleLinkTap(_ href: String) {
         let bytes = href.utf8Span.span
         let tagsPrefix = "/tags/".utf8Span.span
@@ -927,5 +1482,6 @@ public final class MasthainStore {
                 return
             }
         }
+        openExternalURL(href)
     }
 }

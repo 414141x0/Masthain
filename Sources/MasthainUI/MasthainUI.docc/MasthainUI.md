@@ -1,14 +1,14 @@
 # ``MasthainUI``
 
-Adaptive macOS, iPadOS, and iOS Mastodon interface rendered with ``Loom`` and ``LoomViews``.
+Adaptive macOS, iPadOS, and iOS Mastodon interface rendered with ``Loom``, ``LoomViews``, and ``LoomMedia``.
 
 ## Overview
 
-`MasthainUI` provides a clean, live-connected Mastodon reading, searching, and publishing experience across wide desktop/tablet displays (`NavigationSplitView`) and compact mobile displays (`TabView`):
+`MasthainUI` delivers a rich, live-connected Mastodon reading, media playback, discovery, and publishing experience across wide desktop/tablet displays (`NavigationSplitView`) and compact mobile displays (`TabView`):
 
 - Connects live on launch to any Mastodon server (`iosdev.space`, `mastodon.social`, `hachyderm.io`, `swiftdev.space`, `infosec.exchange`, or custom domains) without blocking the render loop.
-- Streams real avatars, headers, and media attachments through `Photo.decoded` on background workers while showing instant SIMD BlurHash placeholders from ``MasthainCore/BlurHashSIMD``.
-- Supports full conversation thread navigation (`/api/v1/statuses/:id/context`), author profiles (`/api/v1/accounts/:id/statuses`), live server search (`/api/v2/search`), hashtag feeds, and Bearer-token sign-in for Home timelines, Notifications, Bookmarks, and live posting.
+- Renders smart aspect-ratio image galleries, multi-frame animated GIF/WebP playback, inline & full-screen `LoomMedia.VideoPlayer` video/GIFV/audio playback, sensitive media guards with one-tap re-hide, and a zoomable/pannable full-screen media lightbox carousel with ALT drawer and direct saving to `~/Downloads`.
+- Provides live accent theme presets, `Large`/`Medium`/`Compact` timeline density, vertical thread connector rails, profile Follow/Following controls with `Posts | Replies | Media` 3-column media grid, categorized notifications, 4-option poll composer with character `Gauge`, and floating glass `Toast` feedback.
 
 ## Topics
 

@@ -95,6 +95,24 @@ public struct JSONReader: ~Escapable {
         return Self.parseIntSpan(cursor.slice(start, cursor.position))
     }
 
+    /// Reads a floating-point JSON number (for example, media duration or focal coordinates).
+    public mutating func readDouble() -> Double? {
+        skipWS()
+        guard let first = cursor.peek else { return nil }
+        if first == 0x22 {
+            guard let s = readRawStringSlice() else { return nil }
+            return Self.parseDoubleSpan(s.bytes)
+        }
+        let start = cursor.position
+        if first == 0x2D || first == 0x2B { cursor.advance() }
+        while let b = cursor.peek,
+              (b >= 0x30 && b <= 0x39) || b == 0x2E || b == 0x65 || b == 0x45 || b == 0x2D || b == 0x2B
+        {
+            cursor.advance()
+        }
+        return Self.parseDoubleSpan(cursor.slice(start, cursor.position))
+    }
+
     /// Reads a JSON Boolean literal (`true` / `false`).
     public mutating func readBool() -> Bool? {
         skipWS()
@@ -186,6 +204,61 @@ public struct JSONReader: ~Escapable {
         }
         guard any else { return nil }
         return neg ? -acc : acc
+    }
+
+    private static func parseDoubleSpan(_ s: borrowing Span<UInt8>) -> Double? {
+        guard s.count > 0 else { return nil }
+        var idx = 0
+        var neg = false
+        if s[0] == 0x2D { neg = true; idx = 1 }
+        else if s[0] == 0x2B { idx = 1 }
+        guard idx < s.count else { return nil }
+        var intPart = 0.0
+        var any = false
+        while idx < s.count {
+            let b = s[idx]
+            if b >= 0x30 && b <= 0x39 {
+                intPart = intPart * 10.0 + Double(b &- 0x30)
+                any = true
+                idx &+= 1
+            } else {
+                break
+            }
+        }
+        var fracPart = 0.0
+        var fracScale = 0.1
+        if idx < s.count && s[idx] == 0x2E {
+            idx &+= 1
+            while idx < s.count {
+                let b = s[idx]
+                if b >= 0x30 && b <= 0x39 {
+                    fracPart += Double(b &- 0x30) * fracScale
+                    fracScale *= 0.1
+                    any = true
+                    idx &+= 1
+                } else {
+                    break
+                }
+            }
+        }
+        guard any else { return nil }
+        var value = intPart + fracPart
+        if idx < s.count && (s[idx] == 0x65 || s[idx] == 0x45) {
+            idx &+= 1
+            var expNeg = false
+            if idx < s.count && s[idx] == 0x2D { expNeg = true; idx &+= 1 }
+            else if idx < s.count && s[idx] == 0x2B { idx &+= 1 }
+            var exp = 0
+            while idx < s.count && s[idx] >= 0x30 && s[idx] <= 0x39 {
+                exp = exp &* 10 &+ Int(s[idx] &- 0x30)
+                idx &+= 1
+            }
+            let clampedExp = min(exp, 300)
+            var scale = 1.0
+            for _ in 0..<clampedExp { scale *= 10.0 }
+            value = expNeg ? (value / scale) : (value * scale)
+        }
+        return neg ? -value : value
     }
 
     @inline(always)
@@ -364,6 +437,58 @@ public enum MasthainJSON {
         return parseAccountObject(&reader)
     }
 
+    /// Parses `/api/v1/accounts/relationships` JSON array into ``AccountRelationship`` entries.
+    public static func parseRelationships(_ bytes: Span<UInt8>) -> [AccountRelationship] {
+        var reader = JSONReader(bytes)
+        var out: [AccountRelationship] = []
+        guard reader.consume(0x5B) else { return out }
+        reader.skipWS()
+        while !reader.isAtEnd && reader.cursor.peek != 0x5D {
+            if let rel = parseRelationshipObject(&reader) { out.append(rel) }
+            if !reader.consume(0x2C) { break }
+        }
+        _ = reader.consume(0x5D)
+        return out
+    }
+
+    /// Parses a single ``AccountRelationship`` returned by `POST /api/v1/accounts/:id/follow` or `unfollow`.
+    public static func parseSingleRelationship(_ bytes: Span<UInt8>) -> AccountRelationship? {
+        var reader = JSONReader(bytes)
+        return parseRelationshipObject(&reader)
+    }
+
+    private static func parseRelationshipObject(_ r: inout JSONReader) -> AccountRelationship? {
+        guard r.consume(0x7B) else { r.skipValue(); return nil }
+        var id = ""
+        var following = false
+        var followedBy = false
+        var muting = false
+        var blocking = false
+        var requested = false
+        while !r.isAtEnd && r.cursor.peek != 0x7D {
+            guard let k = r.readRawStringSlice(), r.consume(0x3A) else { break }
+            let kb = k.bytes
+            if spanEqualsASCII(kb, "id") { id = r.readString() ?? id }
+            else if spanEqualsASCII(kb, "following") { following = r.readBool() ?? false }
+            else if spanEqualsASCII(kb, "followed_by") { followedBy = r.readBool() ?? false }
+            else if spanEqualsASCII(kb, "muting") { muting = r.readBool() ?? false }
+            else if spanEqualsASCII(kb, "blocking") { blocking = r.readBool() ?? false }
+            else if spanEqualsASCII(kb, "requested") { requested = r.readBool() ?? false }
+            else { r.skipValue() }
+            if !r.consume(0x2C) { break }
+        }
+        _ = r.consume(0x7D)
+        guard !id.isEmpty else { return nil }
+        return AccountRelationship(
+            id: id,
+            following: following,
+            followedBy: followedBy,
+            muting: muting,
+            blocking: blocking,
+            requested: requested
+        )
+    }
+
     /// Parses `/api/v1/notifications`.
     public static func parseNotifications(_ bytes: Span<UInt8>, instanceDomain: String) -> [MastodonNotification] {
         var reader = JSONReader(bytes)
@@ -482,14 +607,20 @@ public enum MasthainJSON {
         spoilerText: String,
         visibility: StatusVisibility,
         inReplyToId: String?,
-        pollOptions: [String]
+        pollOptions: [String],
+        sensitive: Bool = false,
+        pollExpiresIn: Int = 86400,
+        pollMultiple: Bool = false
     ) -> [UInt8] {
-        let cap = status.utf8.count &* 2 &+ spoilerText.utf8.count &* 2 &+ 512
+        let cap = status.utf8.count &* 2 &+ spoilerText.utf8.count &* 2 &+ 768
         return [UInt8](capacity: cap) { out in
             WireEncoder.writeASCII("{\"status\":", into: &out)
             writeEscapedString(status, into: &out)
             WireEncoder.writeASCII(",\"visibility\":", into: &out)
             writeEscapedString(visibility.apiName, into: &out)
+            if sensitive {
+                WireEncoder.writeASCII(",\"sensitive\":true", into: &out)
+            }
             if !spoilerText.isEmpty {
                 WireEncoder.writeASCII(",\"spoiler_text\":", into: &out)
                 writeEscapedString(spoilerText, into: &out)
@@ -505,7 +636,12 @@ public enum MasthainJSON {
                     if idx > 0 { WireEncoder.writeASCII(",", into: &out) }
                     writeEscapedString(validOpts[idx], into: &out)
                 }
-                WireEncoder.writeASCII("],\"expires_in\":86400}", into: &out)
+                WireEncoder.writeASCII("],\"expires_in\":", into: &out)
+                WireEncoder.writeInt(max(pollExpiresIn, 300), into: &out)
+                if pollMultiple {
+                    WireEncoder.writeASCII(",\"multiple\":true", into: &out)
+                }
+                WireEncoder.writeASCII("}", into: &out)
             }
             WireEncoder.writeASCII("}", into: &out)
         }
@@ -788,6 +924,7 @@ public enum MasthainJSON {
         var avatarStaticURL = ""
         var headerURL = ""
         var headerStaticURL = ""
+        var createdAt = SmallUTF8<32>()
         var followers = 0
         var following = 0
         var statuses = 0
@@ -806,6 +943,7 @@ public enum MasthainJSON {
             else if spanEqualsASCII(kb, "display_name") { displayName = r.readString() ?? displayName }
             else if spanEqualsASCII(kb, "note") { noteHTML = r.readString() ?? noteHTML }
             else if spanEqualsASCII(kb, "url") { url = r.readString() ?? url }
+            else if spanEqualsASCII(kb, "created_at") { createdAt = r.readSmallUTF8() ?? createdAt }
             else if spanEqualsASCII(kb, "avatar") { avatarURL = r.readString() ?? avatarURL }
             else if spanEqualsASCII(kb, "avatar_static") { avatarStaticURL = r.readString() ?? avatarStaticURL }
             else if spanEqualsASCII(kb, "header") { headerURL = r.readString() ?? headerURL }
@@ -833,7 +971,9 @@ public enum MasthainJSON {
             noteHTML: noteHTML,
             url: url,
             avatarURL: chosenAvatar,
+            animatedAvatarURL: avatarURL.isEmpty ? chosenAvatar : avatarURL,
             headerURL: chosenHeader,
+            createdAt: createdAt,
             avatarColorHex: accentForAcct(effectiveAcct),
             followersCount: followers,
             followingCount: following,
@@ -885,10 +1025,16 @@ public enum MasthainJSON {
                 var kind = MediaKind.image
                 var url = ""
                 var previewURL = ""
+                var remoteURL = ""
                 var alt = ""
                 var blurHash = SmallUTF8<48>()
-                var width = 1200
-                var height = 800
+                var origW = 0
+                var origH = 0
+                var smallW = 0
+                var smallH = 0
+                var duration = 0.0
+                var focusX: Float = 0
+                var focusY: Float = 0
                 while !r.isAtEnd && r.cursor.peek != 0x7D {
                     guard let key = r.readRawStringSlice() else { break }
                     guard r.consume(0x3A) else { break }
@@ -901,6 +1047,8 @@ public enum MasthainJSON {
                         if !r.readNull() { url = r.readString() ?? url }
                     } else if spanEqualsASCII(kb, "preview_url") {
                         if !r.readNull() { previewURL = r.readString() ?? previewURL }
+                    } else if spanEqualsASCII(kb, "remote_url") {
+                        if !r.readNull() { remoteURL = r.readString() ?? remoteURL }
                     } else if spanEqualsASCII(kb, "description") {
                         if !r.readNull() { alt = r.readString() ?? "" }
                     } else if spanEqualsASCII(kb, "blurhash") {
@@ -910,18 +1058,45 @@ public enum MasthainJSON {
                             while !r.isAtEnd && r.cursor.peek != 0x7D {
                                 guard let mk = r.readRawStringSlice() else { break }
                                 guard r.consume(0x3A) else { break }
-                                if spanEqualsASCII(mk.bytes, "small") || spanEqualsASCII(mk.bytes, "original") {
+                                if spanEqualsASCII(mk.bytes, "original") {
                                     if r.consume(0x7B) {
                                         while !r.isAtEnd && r.cursor.peek != 0x7D {
                                             guard let dk = r.readRawStringSlice() else { break }
                                             guard r.consume(0x3A) else { break }
-                                            if spanEqualsASCII(dk.bytes, "width") { width = r.readInt() ?? width }
-                                            else if spanEqualsASCII(dk.bytes, "height") { height = r.readInt() ?? height }
+                                            if spanEqualsASCII(dk.bytes, "width") { origW = r.readInt() ?? origW }
+                                            else if spanEqualsASCII(dk.bytes, "height") { origH = r.readInt() ?? origH }
+                                            else if spanEqualsASCII(dk.bytes, "duration") { duration = r.readDouble() ?? duration }
                                             else { r.skipValue() }
                                             if !r.consume(0x2C) { break }
                                         }
                                         _ = r.consume(0x7D)
                                     } else { r.skipValue() }
+                                } else if spanEqualsASCII(mk.bytes, "small") {
+                                    if r.consume(0x7B) {
+                                        while !r.isAtEnd && r.cursor.peek != 0x7D {
+                                            guard let dk = r.readRawStringSlice() else { break }
+                                            guard r.consume(0x3A) else { break }
+                                            if spanEqualsASCII(dk.bytes, "width") { smallW = r.readInt() ?? smallW }
+                                            else if spanEqualsASCII(dk.bytes, "height") { smallH = r.readInt() ?? smallH }
+                                            else { r.skipValue() }
+                                            if !r.consume(0x2C) { break }
+                                        }
+                                        _ = r.consume(0x7D)
+                                    } else { r.skipValue() }
+                                } else if spanEqualsASCII(mk.bytes, "focus") {
+                                    if r.consume(0x7B) {
+                                        while !r.isAtEnd && r.cursor.peek != 0x7D {
+                                            guard let fk = r.readRawStringSlice() else { break }
+                                            guard r.consume(0x3A) else { break }
+                                            if spanEqualsASCII(fk.bytes, "x") { focusX = Float(r.readDouble() ?? 0) }
+                                            else if spanEqualsASCII(fk.bytes, "y") { focusY = Float(r.readDouble() ?? 0) }
+                                            else { r.skipValue() }
+                                            if !r.consume(0x2C) { break }
+                                        }
+                                        _ = r.consume(0x7D)
+                                    } else { r.skipValue() }
+                                } else if spanEqualsASCII(mk.bytes, "duration") {
+                                    duration = r.readDouble() ?? duration
                                 } else { r.skipValue() }
                                 if !r.consume(0x2C) { break }
                             }
@@ -932,9 +1107,21 @@ public enum MasthainJSON {
                 }
                 _ = r.consume(0x7D)
                 if !id.isEmpty {
+                    let finalW = origW > 0 ? origW : (smallW > 0 ? smallW : 1200)
+                    let finalH = origH > 0 ? origH : (smallH > 0 ? smallH : 800)
                     out.append(MastodonAttachment(
-                        id: id, kind: kind, url: url, previewURL: previewURL,
-                        altText: alt, blurHash: blurHash, width: max(width, 1), height: max(height, 1)
+                        id: id,
+                        kind: kind,
+                        url: url,
+                        previewURL: previewURL,
+                        remoteURL: remoteURL,
+                        altText: alt,
+                        blurHash: blurHash,
+                        width: max(finalW, 1),
+                        height: max(finalH, 1),
+                        duration: max(duration, 0),
+                        focusX: focusX,
+                        focusY: focusY
                     ))
                 }
             } else { r.skipValue() }

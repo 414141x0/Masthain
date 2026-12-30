@@ -146,7 +146,9 @@ public struct MastodonAccount: Equatable, Hashable, Identifiable, Sendable {
     public let noteHTML: String
     public let url: String
     public let avatarURL: String
+    public let animatedAvatarURL: String
     public let headerURL: String
+    public let createdAt: SmallUTF8<32>
     public let avatarBlurHash: SmallUTF8<48>
     public let headerBlurHash: SmallUTF8<48>
     public let avatarColorHex: UInt32
@@ -167,6 +169,11 @@ public struct MastodonAccount: Equatable, Hashable, Identifiable, Sendable {
         acct.hasPrefix("@") ? acct : "@\(acct)"
     }
 
+    /// Human-readable join month & year (for example, `"Joined Mar 2024"`), or empty if unavailable.
+    public var formattedJoinedDate: String {
+        RelativeTime.formatMonthYear(iso8601: createdAt.span)
+    }
+
     public init(
         id: String,
         username: String,
@@ -175,7 +182,9 @@ public struct MastodonAccount: Equatable, Hashable, Identifiable, Sendable {
         noteHTML: String = "",
         url: String = "",
         avatarURL: String = "",
+        animatedAvatarURL: String = "",
         headerURL: String = "",
+        createdAt: SmallUTF8<32> = SmallUTF8<32>(),
         avatarBlurHash: SmallUTF8<48> = SmallUTF8<48>("L6PZfSi_.AyE_3t7t7R**0o#DgR4"),
         headerBlurHash: SmallUTF8<48> = SmallUTF8<48>("LKO2?U%2Tw=w]~RBVZRi};RPxuwH"),
         avatarColorHex: UInt32 = 0x5E5CE6,
@@ -193,7 +202,9 @@ public struct MastodonAccount: Equatable, Hashable, Identifiable, Sendable {
         self.noteHTML = noteHTML
         self.url = url
         self.avatarURL = avatarURL
+        self.animatedAvatarURL = animatedAvatarURL.isEmpty ? avatarURL : animatedAvatarURL
         self.headerURL = headerURL
+        self.createdAt = createdAt
         self.avatarBlurHash = avatarBlurHash
         self.headerBlurHash = headerBlurHash
         self.avatarColorHex = avatarColorHex
@@ -203,6 +214,32 @@ public struct MastodonAccount: Equatable, Hashable, Identifiable, Sendable {
         self.isBot = isBot
         self.isLocked = isLocked
         self.fields = fields
+    }
+}
+
+/// Server relationship state between the signed-in user and another ``MastodonAccount``.
+public struct AccountRelationship: Equatable, Hashable, Sendable {
+    public let id: String
+    public var following: Bool
+    public var followedBy: Bool
+    public var muting: Bool
+    public var blocking: Bool
+    public var requested: Bool
+
+    public init(
+        id: String,
+        following: Bool = false,
+        followedBy: Bool = false,
+        muting: Bool = false,
+        blocking: Bool = false,
+        requested: Bool = false
+    ) {
+        self.id = id
+        self.following = following
+        self.followedBy = followedBy
+        self.muting = muting
+        self.blocking = blocking
+        self.requested = requested
     }
 }
 
@@ -243,14 +280,101 @@ public struct MastodonAttachment: Equatable, Hashable, Identifiable, Sendable {
     public let kind: MediaKind
     public let url: String
     public let previewURL: String
+    public let remoteURL: String
     public let altText: String
     public let blurHash: SmallUTF8<48>
     public let width: Int
     public let height: Int
+    public let duration: Double
+    public let focusX: Float
+    public let focusY: Float
 
     /// Best still image URL for inline feed display (`previewURL` preferred over full `url`).
     public var displayImageURL: String {
         previewURL.isEmpty ? url : previewURL
+    }
+
+    /// Best full-resolution URL for lightbox inspection or download.
+    public var fullResolutionURL: String {
+        if !url.isEmpty { return url }
+        if !remoteURL.isEmpty { return remoteURL }
+        return previewURL
+    }
+
+    /// Best streamable/downloadable media URL for video, GIFV, or audio playback.
+    public var playableURL: String {
+        if !url.isEmpty { return url }
+        return remoteURL
+    }
+
+    /// `true` when this attachment carries a playable video stream (`.video` or `.gifv`).
+    public var isPlayableVideo: Bool {
+        kind == .video || kind == .gifv
+    }
+
+    /// `true` when this attachment is an audio clip.
+    public var isAudio: Bool {
+        kind == .audio
+    }
+
+    /// Natural width-to-height ratio clamped to sensible presentation bounds.
+    public var aspectRatio: Float {
+        guard width > 0, height > 0 else { return 1.5 }
+        return min(max(Float(width) / Float(height), 0.45), 3.0)
+    }
+
+    /// Resolution string (for example, `"1920×1080"`), or empty if unknown.
+    public var resolutionLabel: String {
+        guard width > 0, height > 0 else { return "" }
+        return "\(width)×\(height)"
+    }
+
+    /// Formatted playback duration (`"0:14"`, `"1:08"`), or empty if unknown.
+    public var formattedDuration: String {
+        guard duration > 0.25 else { return "" }
+        let total = Int(duration.rounded())
+        let h = total / 3600
+        let m = (total / 60) % 60
+        let s = total % 60
+        let ss = s < 10 ? "0\(s)" : "\(s)"
+        if h > 0 {
+            let mm = m < 10 ? "0\(m)" : "\(m)"
+            return "\(h):\(mm):\(ss)"
+        }
+        return "\(m):\(ss)"
+    }
+
+    /// Safe suggested download filename derived directly from ``fullResolutionURL`` without Foundation.
+    public var suggestedFilename: String {
+        let urlStr = fullResolutionURL
+        let src = urlStr.utf8Span.span
+        var end = src.count
+        for i in 0..<src.count where src[i] == 0x3F || src[i] == 0x23 {
+            end = i
+            break
+        }
+        var dot = -1
+        var slash = -1
+        var idx = end &- 1
+        while idx >= 0 {
+            let b = src[idx]
+            if b == 0x2F { slash = idx; break }
+            if b == 0x2E && dot < 0 { dot = idx }
+            idx &-= 1
+        }
+        var ext = ""
+        if dot > slash && dot &+ 1 < end && (end &- dot) <= 6 {
+            ext = stringFromSpan(src.extracting((dot &+ 1)..<end))
+        }
+        if ext.isEmpty {
+            ext = switch kind {
+            case .image: "jpg"
+            case .gifv, .video: "mp4"
+            case .audio: "mp3"
+            case .unknown: "bin"
+            }
+        }
+        return "Masthain-\(id).\(ext)"
     }
 
     public init(
@@ -258,19 +382,27 @@ public struct MastodonAttachment: Equatable, Hashable, Identifiable, Sendable {
         kind: MediaKind = .image,
         url: String = "",
         previewURL: String = "",
+        remoteURL: String = "",
         altText: String = "",
         blurHash: SmallUTF8<48> = SmallUTF8<48>(),
         width: Int = 1200,
-        height: Int = 800
+        height: Int = 800,
+        duration: Double = 0,
+        focusX: Float = 0,
+        focusY: Float = 0
     ) {
         self.id = id
         self.kind = kind
         self.url = url
         self.previewURL = previewURL
+        self.remoteURL = remoteURL
         self.altText = altText
         self.blurHash = blurHash
         self.width = width
         self.height = height
+        self.duration = duration
+        self.focusX = focusX
+        self.focusY = focusY
     }
 }
 
@@ -373,6 +505,11 @@ public struct MastodonStatus: Equatable, Hashable, Identifiable, Sendable {
 
     /// `true` when this post has a non-empty content warning / spoiler text.
     public var hasSpoiler: Bool { !spoilerText.isEmpty }
+
+    /// Full formatted UTC timestamp for thread detail inspection.
+    public var formattedFullTimestamp: String {
+        RelativeTime.formatFull(iso8601: createdAt.span)
+    }
 
     public init(
         id: String,
@@ -579,5 +716,206 @@ public enum RelativeTime {
         if delta < 86400 { return "\(delta / 3600)h" }
         if delta < 86400 * 30 { return "\(delta / 86400)d" }
         return "\(delta / (86400 * 30))mo"
+    }
+
+    private static func monthName(_ m: Int) -> String {
+        switch m {
+        case 1: "Jan"
+        case 2: "Feb"
+        case 3: "Mar"
+        case 4: "Apr"
+        case 5: "May"
+        case 6: "Jun"
+        case 7: "Jul"
+        case 8: "Aug"
+        case 9: "Sep"
+        case 10: "Oct"
+        case 11: "Nov"
+        case 12: "Dec"
+        default: ""
+        }
+    }
+
+    /// Formats an ISO-8601 date as `"Joined Mar 2024"`.
+    public static func formatMonthYear(iso8601 span: borrowing Span<UInt8>) -> String {
+        guard span.count >= 7,
+              let year = parseDigits(span, 0, 4),
+              let month = parseDigits(span, 5, 2),
+              month >= 1 && month <= 12
+        else { return "" }
+        return "Joined \(monthName(month)) \(year)"
+    }
+
+    /// Formats an ISO-8601 UTC timestamp as `"Dec 29, 2026 · 14:32 UTC"`.
+    public static func formatFull(iso8601 span: borrowing Span<UInt8>) -> String {
+        guard span.count >= 16,
+              let year = parseDigits(span, 0, 4),
+              let month = parseDigits(span, 5, 2),
+              let day = parseDigits(span, 8, 2),
+              let hour = parseDigits(span, 11, 2),
+              let minute = parseDigits(span, 14, 2),
+              month >= 1 && month <= 12
+        else { return "" }
+        let hh = hour < 10 ? "0\(hour)" : "\(hour)"
+        let mm = minute < 10 ? "0\(minute)" : "\(minute)"
+        return "\(monthName(month)) \(day), \(year) · \(hh):\(mm) UTC"
+    }
+}
+
+// MARK: - Display, Media & Theme Preferences
+
+/// How Masthain handles sensitive and general media attachments in feeds.
+public enum MediaDisplayMode: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
+    case hideSensitive = 0
+    case alwaysShow = 1
+    case hideAll = 2
+
+    public var description: String {
+        switch self {
+        case .hideSensitive: "Hide Sensitive"
+        case .alwaysShow: "Always Show"
+        case .hideAll: "Hide All"
+        }
+    }
+}
+
+/// Visual spacing and media height density for timeline cards.
+public enum StatusDisplayDensity: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
+    case large = 0
+    case medium = 1
+    case compact = 2
+
+    public var description: String {
+        switch self {
+        case .large: "Large"
+        case .medium: "Medium"
+        case .compact: "Compact"
+        }
+    }
+
+    public var cardPadding: Float {
+        switch self {
+        case .large: 16
+        case .medium: 14
+        case .compact: 10
+        }
+    }
+
+    public var singleMediaMaxHeight: Float {
+        switch self {
+        case .large: 440
+        case .medium: 320
+        case .compact: 200
+        }
+    }
+
+    public var singleMediaMinHeight: Float {
+        switch self {
+        case .large: 180
+        case .medium: 150
+        case .compact: 110
+        }
+    }
+
+    public var multiMediaHeight: Float {
+        switch self {
+        case .large: 210
+        case .medium: 175
+        case .compact: 125
+        }
+    }
+}
+
+/// Curated accent color themes applied live across Loom glass, links, and controls.
+public enum MasthainThemePreset: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
+    case indigo = 0
+    case iceBlue = 1
+    case emerald = 2
+    case amber = 3
+    case rose = 4
+    case violet = 5
+    case graphite = 6
+
+    public var description: String {
+        switch self {
+        case .indigo: "Indigo"
+        case .iceBlue: "Ice Blue"
+        case .emerald: "Emerald"
+        case .amber: "Amber"
+        case .rose: "Rose"
+        case .violet: "Violet"
+        case .graphite: "Graphite"
+        }
+    }
+
+    public var accentHex: UInt32 {
+        switch self {
+        case .indigo: 0x5E5CE6
+        case .iceBlue: 0x0A84FF
+        case .emerald: 0x28CD68
+        case .amber: 0xFF9F0A
+        case .rose: 0xFF375F
+        case .violet: 0xAF52DE
+        case .graphite: 0x636366
+        }
+    }
+}
+
+/// Segmented profile tabs matching Posts, Replies, and Media grid.
+public enum ProfileTab: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
+    case posts = 0
+    case replies = 1
+    case media = 2
+
+    public var description: String {
+        switch self {
+        case .posts: "Posts"
+        case .replies: "Replies"
+        case .media: "Media"
+        }
+    }
+}
+
+/// Segmented filter tabs for the Notifications screen.
+public enum NotificationFilter: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
+    case all = 0
+    case mentions = 1
+    case reblogs = 2
+    case favourites = 3
+    case follows = 4
+
+    public var description: String {
+        switch self {
+        case .all: "All"
+        case .mentions: "Mentions"
+        case .reblogs: "Boosts"
+        case .favourites: "Favourites"
+        case .follows: "Follows"
+        }
+    }
+
+    public func matches(_ kind: NotificationKind) -> Bool {
+        switch self {
+        case .all: true
+        case .mentions: kind == .mention
+        case .reblogs: kind == .reblog
+        case .favourites: kind == .favourite
+        case .follows: kind == .follow || kind == .followRequest
+        }
+    }
+}
+
+/// Segmented tabs for the Explore discovery screen.
+public enum ExploreTab: Int, CaseIterable, Hashable, Sendable, CustomStringConvertible {
+    case posts = 0
+    case hashtags = 1
+    case news = 2
+
+    public var description: String {
+        switch self {
+        case .posts: "Trending Posts"
+        case .hashtags: "Hashtags"
+        case .news: "News"
+        }
     }
 }

@@ -400,8 +400,16 @@ public struct MastodonClient<Transport: MastodonTransport>: Sendable {
     }
 
     /// Fetches recent statuses authored by `accountID` (`/api/v1/accounts/:id/statuses`).
-    public func fetchAccountStatuses(session: SessionCredentials, accountID: String, limit: Int = 20) -> [MastodonStatus] {
-        let path = "/api/v1/accounts/\(percentEncodeURLComponent(accountID))/statuses?limit=\(limit)&exclude_replies=false"
+    public func fetchAccountStatuses(
+        session: SessionCredentials,
+        accountID: String,
+        limit: Int = 20,
+        onlyMedia: Bool = false,
+        excludeReplies: Bool = false
+    ) -> [MastodonStatus] {
+        var path = "/api/v1/accounts/\(percentEncodeURLComponent(accountID))/statuses?limit=\(limit)"
+        path += excludeReplies ? "&exclude_replies=true" : "&exclude_replies=false"
+        if onlyMedia { path += "&only_media=true" }
         var out: [MastodonStatus] = []
         transport.withRequest(
             method: "GET",
@@ -415,6 +423,44 @@ public struct MastodonClient<Transport: MastodonTransport>: Sendable {
             out = parsed
         }
         return out
+    }
+
+    /// Fetches relationship states for one or more account IDs (`/api/v1/accounts/relationships`).
+    public func fetchRelationships(session: SessionCredentials, accountIDs: [String]) -> [AccountRelationship] {
+        guard session.isSignedIn, !accountIDs.isEmpty else { return [] }
+        var query = ""
+        for (i, id) in accountIDs.enumerated() {
+            query += (i == 0 ? "?" : "&") + "id[]=\(percentEncodeURLComponent(id))"
+        }
+        var out: [AccountRelationship] = []
+        transport.withRequest(
+            method: "GET",
+            url: endpointURL(session: session, path: "/api/v1/accounts/relationships\(query)"),
+            accessToken: session.accessToken,
+            jsonBody: [],
+            maxBytes: 128 * 1024
+        ) { span in
+            out = MasthainJSON.parseRelationships(span)
+        }
+        return out
+    }
+
+    /// Follows or unfollows `accountID` (`POST /api/v1/accounts/:id/follow` or `unfollow`).
+    public func setFollowing(session: SessionCredentials, accountID: String, follow: Bool) -> AccountRelationship? {
+        guard session.isSignedIn else { return nil }
+        let action = follow ? "follow" : "unfollow"
+        let path = "/api/v1/accounts/\(percentEncodeURLComponent(accountID))/\(action)"
+        var rel: AccountRelationship? = nil
+        transport.withRequest(
+            method: "POST",
+            url: endpointURL(session: session, path: path),
+            accessToken: session.accessToken,
+            jsonBody: [],
+            maxBytes: 64 * 1024
+        ) { span in
+            rel = MasthainJSON.parseSingleRelationship(span)
+        }
+        return rel
     }
 
     /// Fetches live trending hashtags (`/api/v1/trends/tags`).
@@ -505,7 +551,10 @@ public struct MastodonClient<Transport: MastodonTransport>: Sendable {
         spoilerText: String = "",
         visibility: StatusVisibility = .public,
         inReplyToId: String? = nil,
-        pollOptions: [String] = []
+        pollOptions: [String] = [],
+        sensitive: Bool = false,
+        pollExpiresIn: Int = 86400,
+        pollMultiple: Bool = false
     ) -> MastodonStatus? {
         guard session.isSignedIn else { return nil }
         let payload = MasthainJSON.encodeCreateStatus(
@@ -513,7 +562,10 @@ public struct MastodonClient<Transport: MastodonTransport>: Sendable {
             spoilerText: spoilerText,
             visibility: visibility,
             inReplyToId: inReplyToId,
-            pollOptions: pollOptions
+            pollOptions: pollOptions,
+            sensitive: sensitive,
+            pollExpiresIn: pollExpiresIn,
+            pollMultiple: pollMultiple
         )
         var created: MastodonStatus? = nil
         transport.withRequest(
@@ -570,7 +622,7 @@ public struct MastodonClient<Transport: MastodonTransport>: Sendable {
     }
 
     /// Downloads raw binary image bytes (JPEG, PNG, WebP, GIF, HEIC) for avatars, headers, or media attachments.
-    public func downloadMediaBytes(url: String, maxBytes: Int = 2 * 1024 * 1024) -> [UInt8]? {
+    public func downloadMediaBytes(url: String, maxBytes: Int = 4 * 1024 * 1024) -> [UInt8]? {
         guard url.hasPrefix("https://") || url.hasPrefix("http://") else { return nil }
         var bytes: [UInt8]? = nil
         transport.withRequest(
@@ -586,6 +638,23 @@ public struct MastodonClient<Transport: MastodonTransport>: Sendable {
             }
         }
         return bytes
+    }
+
+    /// Downloads a full-resolution image asset (up to 12 MB) for lightbox viewing or saving to disk.
+    public func downloadFullImageBytes(url: String, maxBytes: Int = 12 * 1024 * 1024) -> [UInt8]? {
+        downloadMediaBytes(url: url, maxBytes: maxBytes)
+    }
+
+    /// Downloads a playable video, GIFV, or audio file (MP4, MOV, WebM, MP3, AAC, Opus) up to 28 MB.
+    public func downloadVideoBytes(url: String, maxBytes: Int = 28 * 1024 * 1024) -> [UInt8]? {
+        downloadMediaBytes(url: url, maxBytes: maxBytes)
+    }
+
+    /// Opens an external HTTP/HTTPS URL in the system browser via pure POSIX `posix_spawn`.
+    @discardableResult
+    public static func openExternalBrowser(url: String) -> Bool {
+        guard url.hasPrefix("https://") || url.hasPrefix("http://") else { return false }
+        return HTTPSClient.openBrowser(url: url)
     }
 
     /// Downloads multiple remote media URLs concurrently across CPU cores using `swift-parallel` (`Range<Int>.concurrentMap`).

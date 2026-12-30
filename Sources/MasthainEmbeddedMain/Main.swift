@@ -2,6 +2,7 @@
 // Compiles with `-enable-experimental-feature Embedded -strict-memory-safety -warnings-as-errors`,
 // zero Apple frameworks, zero unsafe, and verifies real live Fediverse connectivity + iPhone/iPad UI.
 
+import Executors
 import FontLayout
 import Loom
 import LoomAgents
@@ -19,7 +20,14 @@ private func expect(_ condition: Bool, _ message: String) {
 }
 
 private func verifyCoreAndLiveNetwork() -> ([MastodonStatus], [TrendingTag]) {
-    // 1. SmallUTF8<N>, OwnedByteBuffer, MutableSpan, UTF8Span
+    // 1. SmallUTF8<N>, OwnedByteBuffer, MutableSpan, UTF8Span, and our Executors topology + WorkerCheckout
+    expect(Executors.totalCores >= 1 && Executors.fastCores >= 1 && Executors.monotonicNanoseconds > 0, "Executors topology & clock")
+    let checkoutDesk = WorkerCheckout { OwnedByteBuffer(capacity: 64) }
+    let checkoutLen = checkoutDesk.withResource { buf -> Int in
+        buf.storage.append(0x4D)
+        return buf.storage.count
+    }
+    expect(checkoutLen == 1, "Executors WorkerCheckout ~Copyable checkout")
     var token = SmallUTF8<32>("Masthain")
     expect(token.count == 8 && token.string == "Masthain" && token.utf8Span != nil, "SmallUTF8 InlineArray")
     token.withMutableBytes { $0[0] = 0x6D }
@@ -86,6 +94,21 @@ private func verifyCoreAndLiveNetwork() -> ([MastodonStatus], [TrendingTag]) {
     let liveTags = client.fetchTrendingTags(session: SessionCredentials(instance: "mastodon.social"), limit: 8)
     let liveLinks = client.fetchTrendingLinks(session: SessionCredentials(instance: "mastodon.social"), limit: 5)
 
+    // Verify rich media metadata parsing (original dimensions, duration, focus, remote_url, suggestedFilename)
+    let mockVideoStatus = #"[{"id":"v1","created_at":"2026-12-29T14:32:00Z","content":"<p>Video test</p>","account":{"id":"a1","username":"alice","acct":"alice@iosdev.space","display_name":"Alice","created_at":"2023-03-10T00:00:00Z"},"media_attachments":[{"id":"m1","type":"video","url":"https://cdn.example/clip.mp4?v=1","preview_url":"https://cdn.example/thumb.jpg","remote_url":"https://origin.example/clip.mp4","description":"Ocean waves","meta":{"original":{"width":1920,"height":1080,"duration":14.6},"small":{"width":400,"height":225},"focus":{"x":0.25,"y":-0.5}}}]}]"#
+    let parsedVideo = MasthainJSON.parseStatuses(mockVideoStatus.utf8Span.span, instanceDomain: "iosdev.space")
+    expect(parsedVideo.count == 1 && parsedVideo[0].attachments.count == 1, "Video attachment parse")
+    let att = parsedVideo[0].attachments[0]
+    expect(att.kind == .video && att.width == 1920 && att.height == 1080, "Original dimensions preserved over small")
+    expect(att.formattedDuration == "0:15" && att.suggestedFilename == "Masthain-m1.mp4", "Duration & filename derivation")
+    expect(att.focusX > 0.2 && att.focusY < -0.4, "Media focus coordinates")
+    expect(parsedVideo[0].account.formattedJoinedDate == "Joined Mar 2023", "Account joined date format")
+
+    // Verify AccountRelationship JSON parsing
+    let mockRel = #"[{"id":"a1","following":true,"followed_by":true,"muting":false,"blocking":false,"requested":false}]"#
+    let parsedRels = MasthainJSON.parseRelationships(mockRel.utf8Span.span)
+    expect(parsedRels.count == 1 && parsedRels[0].following && parsedRels[0].followedBy, "AccountRelationship parse")
+
     // Verify OAuth 2.0 JSON codec round-trip
     let appReq = MasthainJSON.encodeRegisterOAuthApp(clientName: "Masthain", redirectURI: "http://127.0.0.1:43210/callback")
     expect(containsASCIICaseInsensitive(appReq.span, "127.0.0.1:43210".utf8Span.span), "OAuth app encode")
@@ -139,13 +162,24 @@ private func verifyUI(
 ) {
     let store = MasthainStore(initialStatuses: statuses, trendingTags: tags)
     var ui = UI(fonts: { _ in FontCascade(font) }) {
-        $0.setAccent(Color(0x5E5CE6))
         $0.show { MasthainRootView(store: store) }
     }
     var time = 0.0
     stepFrame(&ui, width: width, height: height, scale: scale, time: &time)
     expect(ui.display.instances.count > 40, "[\(deviceName)] initial frame rendered")
-    print("MasthainUI [\(deviceName) \(Int(width))x\(Int(height)) @\(Int(scale))x]: verified (\(ui.display.instances.count) GPU instances)")
+    let baseCount = ui.display.instances.count
+
+    // Verify full-screen Media Lightbox overlay and theme switching render cleanly
+    if let mediaStatus = statuses.first(where: { !$0.attachments.isEmpty }) {
+        store.openLightbox(attachments: mediaStatus.attachments, startIndex: 0)
+        store.themePreset = .iceBlue
+        stepFrame(&ui, width: width, height: height, scale: scale, time: &time)
+        expect(ui.display.instances.count > 20, "[\(deviceName)] lightbox overlay rendered")
+        store.closeLightbox()
+        stepFrame(&ui, width: width, height: height, scale: scale, time: &time)
+    }
+
+    print("MasthainUI [\(deviceName) \(Int(width))x\(Int(height)) @\(Int(scale))x]: verified (\(baseCount) GPU instances + lightbox)")
 }
 
 @main struct MasthainEmbeddedRunner {

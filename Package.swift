@@ -37,6 +37,7 @@ let package = Package(
         .package(path: "../swift-gpu"),
         .package(path: "../swift-media"),
         .package(path: "../swift-parallel"),
+        .package(path: "../swift-executors"),
         .package(path: "../swift-cryptography"),
         .package(path: "../swift-tls"),
     ] : [
@@ -52,6 +53,7 @@ let package = Package(
         .package(url: "https://github.com/414141x0/swift-gpu.git", branch: "main"),
         .package(url: "https://github.com/414141x0/swift-media.git", branch: "main"),
         .package(url: "https://github.com/414141x0/swift-parallel.git", branch: "main"),
+        .package(url: "https://github.com/414141x0/swift-executors.git", branch: "main"),
         .package(url: "https://github.com/414141x0/swift-cryptography.git", branch: "main"),
         .package(url: "https://github.com/414141x0/swift-tls.git", branch: "main"),
     ],
@@ -66,6 +68,8 @@ let package = Package(
                 .product(name: "Parallel", package: "swift-parallel"),
                 .product(name: "SIMDKit", package: "swift-simd"),
                 .product(name: "FontGraphics", package: "swift-font"),
+                .product(name: "ImageCodecs", package: "swift-cg"),
+                .product(name: "Raster", package: "swift-cg"),
                 .product(name: "Loom", package: "loom"),
                 .product(name: "LoomSystem", package: "loom"),
             ],
@@ -77,6 +81,7 @@ let package = Package(
                 "MasthainCore",
                 .product(name: "Loom", package: "loom"),
                 .product(name: "LoomFlow", package: "loom"),
+                .product(name: "LoomMedia", package: "loom"),
                 .product(name: "LoomSystem", package: "loom"),
                 .product(name: "LoomViews", package: "loom"),
                 .product(name: "VectorSymbols", package: "swift-symbols"),
@@ -87,6 +92,7 @@ let package = Package(
             name: "MasthainApp",
             dependencies: [
                 "MasthainUI",
+                .product(name: "Executors", package: "swift-executors"),
                 .product(name: "Loom", package: "loom"),
                 .product(name: "LoomApple", package: "loom"),
                 .product(name: "LoomViews", package: "loom"),
@@ -98,6 +104,7 @@ let package = Package(
             dependencies: [
                 "MasthainCore",
                 "MasthainUI",
+                .product(name: "Executors", package: "swift-executors"),
                 .product(name: "FontLayout", package: "swift-font"),
                 .product(name: "Loom", package: "loom"),
                 .product(name: "LoomAgents", package: "loom"),
