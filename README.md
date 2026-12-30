@@ -1,21 +1,38 @@
 # Masthain
 
-A native, live-connected Mastodon client for macOS, iPadOS, and iOS written in **pure Embedded Swift** using exclusively our modular local workspace library suite (`swift-cryptography`, `swift-tls`, `swift-parallel`, `loom`, `swift-simd`, `swift-font`, `swift-cg`, `swift-media`, `swift-color`, `swift-symbols`, `swift-curves`, `swift-ca`, `swift-locale`, `swift-gpu`).
+A Mastodon app for the Mac, iPhone and iPad, made with [Loom](https://github.com/414141x0/loom).
 
-## Highlights
+- Home, local, federated and trending timelines, hashtags, bookmarks, conversations, profiles, notifications and search.
+- Posts, answers, polls and content warnings. A post that can't be sent stays where you wrote it.
+- Pictures, GIFs, videos and sound, side by side in the timeline and over the whole window, with their descriptions.
+- Filters for words and accounts, seven colours, and three densities.
+- You sign in on the web site of your server. The app never sees your password.
 
-- **Zero-Dependency Pure Embedded Swift Crypto & TLS 1.3 Stack (`NetTypes` + `ASN1` + `CryptoCore` + `CryptoX509` + `TLSTypes` + `TLSCore` + `TLS`)**: Talks directly to live Mastodon servers over raw POSIX TCP port 443 with **zero external dependencies**, **zero `/usr/bin/curl`**, **zero `URLSession`**, and **zero Apple security frameworks**. Features Apple Silicon hardware ARMv8 SHA-256/384/512, 8-way stitched `AESE`/`AESMC` + `PMULL` AES-128/256-GCM with `AESGCM.PreparedKey`, spill-free NEON ChaCha20-Poly1305, Apple Silicon hardware DIT (`<timingsafe.h>`), 2-way parallel NEON X25519, zero-mul 4-limb Montgomery P-256, constant-time Ed25519 / P-384 / RSA-PSS, FIPS 203 `ML-KEM-768` + `X25519MLKEM768` hybrid post-quantum key exchange, zero-allocation bidirectional ASN.1 DER/PEM (`ASN1`), single-buffer `CryptoX509`, pure sans-I/O `TLSCore` (Client + Server + QUIC TLS + zero-alloc `MutableSpan` records), and `ByteCodecs` gzip decompression.
-- **Direct One-Click OAuth 2.0 Browser Sign-In**: Registers Masthain automatically via `POST /api/v1/apps`, opens your browser to Mastodon's `/oauth/authorize` consent page with an ephemeral `127.0.0.1` RFC 8252 loopback listener, and exchanges the authorization code over pure TLS 1.3 — with optional personal access token fallback.
-- **Multi-Core `swift-parallel` Media & BlurHash Pipeline**: Decodes 8-wide `SIMD8<Float>` BlurHash placeholders (`BlurHashSIMD.decodeBatchParallel`) and downloads remote avatars/media attachments (`MastodonClient.downloadMediaBatchParallel`) concurrently across CPU cores via `Range<Int>.concurrentMap`.
-- **Pure Embedded Swift Core**: Zero Apple framework imports (`Foundation`, `UIKit`, `SwiftUI`, `CoreGraphics`, `URLSession`, `Security`, `CryptoKit`), zero `unsafe` code, `-strict-memory-safety`, `-warnings-as-errors`, `InlineArray`, `Span`/`RawSpan`/`MutableSpan`/`MutableRawSpan`/`OutputSpan`/`OutputRawSpan`/`UTF8Span`, `UniqueArray`, `UniqueBox`, noncopyable generics, typed throws, monomorphized `~Copyable` pipelines, and variadic parameter packs.
-- **DocC Documentation**: Full Swift-DocC documentation catalogs in `Sources/MasthainCore/MasthainCore.docc` and `Sources/MasthainUI/MasthainUI.docc`.
+## Run it
 
-## Commands
+It needs macOS 27 and Swift 6.4:
 
-```zsh
-# Verify zero Apple imports, zero unsafe, pure Embedded Swift (macOS + iOS arm64), and live connectivity
-zsh Tools/audit.sh
-
-# Build and launch the interactive macOS Metal application
-zsh Tools/run.sh
+```sh
+swift run -c release Masthain
 ```
+
+It starts on a public server, so there is something to read before you sign in.
+
+## What it doesn't do yet
+
+- It forgets who you are when you quit, and your colours and filters: nothing is kept on the disk.
+- It can't upload pictures or edit posts, and it doesn't use the streaming API. You refresh by hand.
+- Videos are loaded whole before they play, up to 64 MB.
+- When you sign out, the access stays listed under Authorized Apps on your server until you revoke it there.
+
+## How it is made
+
+`MasthainCore` asks servers and reads what they say. `MasthainUI` is the interface, and `Masthain` is the window around it. All it stands on are packages of the same family: [swift-tls](https://github.com/414141x0/swift-tls) for the net, [swift-json](https://github.com/414141x0/swift-json), [swift-cg](https://github.com/414141x0/swift-cg) for pictures and [swift-media](https://github.com/414141x0/swift-media) for films.
+
+Agents can use the app as you do. Try `loom Masthain look` in a terminal while it runs, with `loom` from Loom.
+
+`swift test` runs it against a server that lives in the tests. `Tools/audit.sh` compiles all but the window as Embedded Swift with strict memory safety, and runs that.
+
+## License
+
+MIT

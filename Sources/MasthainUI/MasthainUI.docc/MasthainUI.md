@@ -1,20 +1,14 @@
 # ``MasthainUI``
 
-Adaptive macOS, iPadOS, and iOS Mastodon interface rendered with ``Loom`` and ``LoomViews``.
+The interface of Masthain.
 
 ## Overview
 
-`MasthainUI` provides a clean, live-connected Mastodon reading, searching, and publishing experience across wide desktop/tablet displays (`NavigationSplitView`) and compact mobile displays (`TabView`):
+``MasthainStore`` knows everything and does everything, and ``MasthainRootView`` shows it: with a sidebar where there is room for one, and with tabs where there isn't.
 
-- Connects live on launch to any Mastodon server (`iosdev.space`, `mastodon.social`, `hachyderm.io`, `swiftdev.space`, `infosec.exchange`, or custom domains) without blocking the render loop.
-- Streams real avatars, headers, and media attachments through `Photo.decoded` on background workers while showing instant SIMD BlurHash placeholders from ``MasthainCore/BlurHashSIMD``.
-- Supports full conversation thread navigation (`/api/v1/statuses/:id/context`), author profiles (`/api/v1/accounts/:id/statuses`), live server search (`/api/v2/search`), hashtag feeds, and Bearer-token sign-in for Home timelines, Notifications, Bookmarks, and live posting.
+What a server says is kept under what it was asked for. So an answer that comes late never takes the place of what somebody is looking at now. What somebody does with a post is seen at once, and is taken back if the server doesn't want it.
 
 ## Topics
 
-### Root & Store
 - ``MasthainRootView``
 - ``MasthainStore``
-- ``MasthainDestination``
-- ``DetailRoute``
-- ``featuredInstances``

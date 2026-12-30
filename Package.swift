@@ -1,112 +1,47 @@
-// swift-tools-version: 6.2
-// Masthain — High-Performance Embedded Swift Mastodon Client
-// Built exclusively on our modular pure Embedded Swift library suite.
-
-import Foundation
+// swift-tools-version: 6.4
 import PackageDescription
 
-let useLocalDeps = ProcessInfo.processInfo.environment["USE_LOCAL_DEPS"] != nil
-
-let embeddedSettings: [SwiftSetting] = [
-    .enableExperimentalFeature("Lifetimes"),
-    .enableExperimentalFeature("SafeInteropWrappers"),
-    .strictMemorySafety(),
-    .enableUpcomingFeature("InternalImportsByDefault"),
-    .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+let settings: [SwiftSetting] = [
+    .strictMemorySafety(), .enableUpcomingFeature("InternalImportsByDefault"), .enableUpcomingFeature("ExistentialAny"), .enableUpcomingFeature("MemberImportVisibility"),
+    .enableUpcomingFeature("NonisolatedNonsendingByDefault"), .enableExperimentalFeature("Lifetimes"),
 ]
+let interface: [SwiftSetting] = settings + [.defaultIsolation(MainActor.self)]
+func own(_ name: String, _ version: Version) -> Package.Dependency { .package(url: "https://github.com/414141x0/\(name)", from: version) }
+func loom(_ names: String...) -> [Target.Dependency] { names.map { .product(name: $0, package: "loom") } }
 
 let package = Package(
     name: "Masthain",
-    platforms: [.macOS(.v15), .iOS(.v18)],
+    platforms: [.macOS("27.0"), .iOS("27.0"), .visionOS("27.0")],
     products: [
         .library(name: "MasthainCore", targets: ["MasthainCore"]),
         .library(name: "MasthainUI", targets: ["MasthainUI"]),
-        .executable(name: "MasthainApp", targets: ["MasthainApp"]),
-        .executable(name: "MasthainEmbeddedMain", targets: ["MasthainEmbeddedMain"]),
+        .executable(name: "Masthain", targets: ["Masthain"]),
     ],
-    dependencies: useLocalDeps ? [
-        .package(path: "../loom"),
-        .package(path: "../swift-simd"),
-        .package(path: "../swift-curves"),
-        .package(path: "../swift-color"),
-        .package(path: "../swift-symbols"),
-        .package(path: "../swift-locale"),
-        .package(path: "../swift-font"),
-        .package(path: "../swift-cg"),
-        .package(path: "../swift-ca"),
-        .package(path: "../swift-gpu"),
-        .package(path: "../swift-media"),
-        .package(path: "../swift-parallel"),
-        .package(path: "../swift-cryptography"),
-        .package(path: "../swift-tls"),
-    ] : [
-        .package(url: "https://github.com/414141x0/loom.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-simd.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-curves.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-color.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-symbols.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-locale.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-font.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-cg.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-ca.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-gpu.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-media.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-parallel.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-cryptography.git", branch: "main"),
-        .package(url: "https://github.com/414141x0/swift-tls.git", branch: "main"),
+    dependencies: [
+        own("loom", "0.1.0"),
+        own("swift-json", "0.1.1"), own("swift-tls", "0.1.0"), own("swift-parallel", "0.2.0"), own("swift-simd", "0.6.0"),
+        own("swift-font", "0.5.1"), own("swift-cg", "0.4.4"), own("swift-symbols", "0.3.0"), own("swift-locale", "0.1.0"),
     ],
     targets: [
         .target(
             name: "MasthainCore",
             dependencies: [
-                .product(name: "CryptoCore", package: "swift-cryptography"),
-                .product(name: "CryptoX509", package: "swift-cryptography"),
-                .product(name: "TLSCore", package: "swift-tls"),
-                .product(name: "TLS", package: "swift-tls"),
-                .product(name: "Parallel", package: "swift-parallel"),
-                .product(name: "SIMDKit", package: "swift-simd"),
-                .product(name: "FontGraphics", package: "swift-font"),
-                .product(name: "Loom", package: "loom"),
-                .product(name: "LoomSystem", package: "loom"),
-            ],
-            swiftSettings: embeddedSettings
-        ),
+                .product(name: "JSON", package: "swift-json"), .product(name: "TLS", package: "swift-tls"), .product(name: "TLSCore", package: "swift-tls"),
+                .product(name: "SIMDKit", package: "swift-simd"), .product(name: "FontGraphics", package: "swift-font"),
+            ] + loom("Loom"),
+            swiftSettings: settings),
         .target(
             name: "MasthainUI",
-            dependencies: [
-                "MasthainCore",
-                .product(name: "Loom", package: "loom"),
-                .product(name: "LoomFlow", package: "loom"),
-                .product(name: "LoomSystem", package: "loom"),
-                .product(name: "LoomViews", package: "loom"),
-                .product(name: "VectorSymbols", package: "swift-symbols"),
-            ],
-            swiftSettings: embeddedSettings + [.defaultIsolation(MainActor.self)]
-        ),
+            dependencies: ["MasthainCore", .product(name: "Parallel", package: "swift-parallel"), .product(name: "Raster", package: "swift-cg"), .product(name: "LocaleKit", package: "swift-locale"), .product(name: "VectorSymbols", package: "swift-symbols")]
+                + loom("Loom", "LoomFlow", "LoomMedia", "LoomSystem", "LoomViews"),
+            swiftSettings: interface),
         .executableTarget(
-            name: "MasthainApp",
-            dependencies: [
-                "MasthainUI",
-                .product(name: "Loom", package: "loom"),
-                .product(name: "LoomApple", package: "loom"),
-                .product(name: "LoomViews", package: "loom"),
-            ],
-            swiftSettings: embeddedSettings + [.defaultIsolation(MainActor.self)]
-        ),
-        .executableTarget(
-            name: "MasthainEmbeddedMain",
-            dependencies: [
-                "MasthainCore",
-                "MasthainUI",
-                .product(name: "FontLayout", package: "swift-font"),
-                .product(name: "Loom", package: "loom"),
-                .product(name: "LoomAgents", package: "loom"),
-                .product(name: "LoomFlow", package: "loom"),
-                .product(name: "LoomFoundation", package: "loom"),
-                .product(name: "LoomSystem", package: "loom"),
-                .product(name: "LoomViews", package: "loom"),
-            ],
-            swiftSettings: embeddedSettings + [.defaultIsolation(MainActor.self)]
-        ),
+            name: "Masthain",
+            dependencies: ["MasthainUI"] + loom("Loom", "LoomApple", "LoomViews"),
+            swiftSettings: interface),
+        .testTarget(
+            name: "MasthainTests",
+            dependencies: ["MasthainCore", "MasthainUI", .product(name: "TLS", package: "swift-tls"), .product(name: "TLSCore", package: "swift-tls"), .product(name: "TLSTypes", package: "swift-tls"), .product(name: "JSON", package: "swift-json"), .product(name: "FontLayout", package: "swift-font"), .product(name: "Raster", package: "swift-cg")] + loom("Loom", "LoomViews"),
+            swiftSettings: [.enableUpcomingFeature("NonisolatedNonsendingByDefault")]),
     ]
 )
