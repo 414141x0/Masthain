@@ -11,7 +11,7 @@ loom=${LOOM:-$CHECKOUTS/loom} runtime=$OUT/runtime
 
 flags=(-O -wmo -parse-as-library -swift-version 6 -enable-experimental-feature Embedded -enable-experimental-feature Lifetimes -enable-experimental-feature SafeInteropWrappers
        -strict-memory-safety -enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature NonisolatedNonsendingByDefault -I $OUT -I $runtime -I $OUT/executors
-       -I $CHECKOUTS/swift-parallel/Sources/CParallel -I $CHECKOUTS/swift-cryptography/Sources/CTimingSafe/include -I $CHECKOUTS/swift-tls/Sources/CTLSNet/include -I $loom/Sources/CLoomSystem/include)
+       -I $CHECKOUTS/swift-parallel/Sources/CParallel -I $CHECKOUTS/swift-sync/Sources/CSync/include -I $CHECKOUTS/swift-cryptography/Sources/CTimingSafe/include -I $CHECKOUTS/swift-tls/Sources/CTLSNet/include -I $loom/Sources/CLoomSystem/include)
 build() { # module, folder, more flags
     $swiftc $flags ${@:3} -module-name $1 -emit-module -emit-module-path $OUT/$1.swiftmodule -emit-object -o $OUT/$1.o $2/**/*.swift 2> $OUT/log || { print "$1: FAILED"; grep -aE "error:|warning:|Stack dump" -A3 $OUT/log | head -40; exit 1 }
 }
